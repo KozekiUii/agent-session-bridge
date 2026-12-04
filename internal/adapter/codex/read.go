@@ -1,0 +1,327 @@
+package codex
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/KozekiUii/agent-session-bridge/internal/errs"
+	"github.com/KozekiUii/agent-session-bridge/internal/fsx"
+	"github.com/KozekiUii/agent-session-bridge/internal/ir"
+	"github.com/KozekiUii/agent-session-bridge/internal/jsonl"
+	"github.com/KozekiUii/agent-session-bridge/internal/render"
+)
+
+// injectedPrefixes mark harness-injected "user" messages that are not real user turns.
+// Task 17 completes this list against real rollouts.
+var injectedPrefixes = []string{"<environment_context>", "<user_instructions>", "# AGENTS.md",
+	"<external_codex_apps_open_page>", "<permissions instructions>"}
+
+type line struct {
+	Timestamp string          `json:"timestamp"`
+	Ordinal   *int64          `json:"ordinal"`
+	Type      string          `json:"type"`
+	Payload   json.RawMessage `json:"payload"`
+}
+
+type sessionMeta struct {
+	ID               string          `json:"id"`
+	Timestamp        string          `json:"timestamp"`
+	Cwd              string          `json:"cwd"`
+	CLIVersion       string          `json:"cli_version"`
+	HistoryBase      json.RawMessage `json:"history_base"`
+	ParentThreadID   string          `json:"parent_thread_id"`
+	AttachedParentID string          `json:"attached_thread_parent_id"`
+}
+
+// parent returns the parent thread of a subagent rollout (field name verified in Task 17).
+func (m sessionMeta) parent() string {
+	if m.ParentThreadID != "" {
+		return m.ParentThreadID
+	}
+	return m.AttachedParentID
+}
+
+type textPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type item struct {
+	Type      string     `json:"type"`
+	Content   []textPart `json:"content"`
+	Command   []string   `json:"command"`
+	ParsedCmd []struct {
+		Cmd string `json:"cmd"`
+	} `json:"parsed_cmd"`
+	AggregatedOutput string          `json:"aggregated_output"`
+	ExitCode         *int            `json:"exit_code"`
+	Status           string          `json:"status"`
+	Server           string          `json:"server"`
+	Tool             string          `json:"tool"`
+	Arguments        json.RawMessage `json:"arguments"`
+	Result           json.RawMessage `json:"result"`
+	Kind             string          `json:"kind"`
+	Query            string          `json:"query"`
+	Results          json.RawMessage `json:"results"`
+}
+
+type respItem struct {
+	Type      string          `json:"type"`
+	Role      string          `json:"role"`
+	Content   []textPart      `json:"content"`
+	Name      string          `json:"name"`
+	Arguments string          `json:"arguments"`
+	Input     string          `json:"input"`
+	CallID    string          `json:"call_id"`
+	Output    json.RawMessage `json:"output"`
+}
+
+func (a *Adapter) Read(path string) (*ir.Session, error) {
+	data, err := fsx.ReadStable(path)
+	if err != nil {
+		return nil, err
+	}
+	return parse(data, path)
+}
+
+func parse(data []byte, path string) (*ir.Session, error) {
+	var lines []line
+	for _, ln := range jsonl.Split(data) {
+		var l line
+		if err := json.Unmarshal(ln.Data, &l); err != nil {
+			return nil, fmt.Errorf("%w: codex %s line %d: %v", errs.ErrUnsupported, path, ln.No, err)
+		}
+		lines = append(lines, l)
+	}
+	if len(lines) == 0 || lines[0].Type != "session_meta" {
+		return nil, fmt.Errorf("%w: codex %s: first record is not session_meta", errs.ErrUnsupported, path)
+	}
+	var meta sessionMeta
+	if err := json.Unmarshal(lines[0].Payload, &meta); err != nil {
+		return nil, fmt.Errorf("%w: codex %s: bad session_meta: %v", errs.ErrUnsupported, path, err)
+	}
+	if hb := strings.TrimSpace(string(meta.HistoryBase)); hb != "" && hb != "null" && hb != "{}" {
+		return nil, fmt.Errorf("%w: codex %s depends on an external history_base", errs.ErrUnsupported, path)
+	}
+	if p := meta.parent(); p != "" {
+		return nil, fmt.Errorf("%w: codex %s is a subagent thread (parent %s)", errs.ErrUnsupported, path, p)
+	}
+	s := ir.NewSession(Name, meta.ID)
+	s.Cwd = meta.Cwd
+	if hasItems(lines) {
+		if err := checkOrdinals(lines, path); err != nil {
+			return nil, err
+		}
+		readPaginated(lines, s)
+	} else {
+		readLegacy(lines, s)
+	}
+	s.Finish()
+	return s, nil
+}
+
+func payloadType(raw json.RawMessage) string {
+	var p struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(raw, &p)
+	return p.Type
+}
+
+func hasItems(lines []line) bool {
+	for _, l := range lines {
+		if l.Type == "event_msg" && payloadType(l.Payload) == "item_completed" {
+			return true
+		}
+	}
+	return false
+}
+
+// checkOrdinals requires records that carry an ordinal to be consecutive.
+func checkOrdinals(lines []line, path string) error {
+	var prev *int64
+	for i, l := range lines {
+		if l.Ordinal == nil {
+			continue
+		}
+		if prev != nil && *l.Ordinal != *prev+1 {
+			return fmt.Errorf("%w: codex %s: ordinal jumps from %d to %d at record %d (incomplete paginated rollout)",
+				errs.ErrUnsupported, path, *prev, *l.Ordinal, i)
+		}
+		prev = l.Ordinal
+	}
+	return nil
+}
+
+func joinText(parts []textPart) string {
+	var out []string
+	for _, p := range parts {
+		if strings.TrimSpace(p.Text) != "" {
+			out = append(out, p.Text)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+func isInjected(text string) bool {
+	t := strings.TrimSpace(text)
+	for _, p := range injectedPrefixes {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func addUser(s *ir.Session, text string, ts time.Time) {
+	switch {
+	case isInjected(text):
+		s.Losses.Add("ignored:injected_context", 1)
+	case strings.TrimSpace(text) != "":
+		s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleUser, Text: text, Time: ts})
+	}
+}
+
+func addAssistant(s *ir.Session, text string, ts time.Time) {
+	if strings.TrimSpace(text) != "" {
+		s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleAssistant, Text: text, Time: ts})
+	}
+}
+
+func addToolText(s *ir.Session, name, args, result string, isErr bool, ts time.Time) {
+	s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleAssistant, Time: ts,
+		Text: render.CallText(name, args) + "\n" + render.ResultText(name, result, isErr)})
+	s.Losses.Add("tool_as_text", 1)
+}
+
+func readPaginated(lines []line, s *ir.Session) {
+	for _, l := range lines {
+		if l.Type != "event_msg" {
+			continue
+		}
+		var env struct {
+			Type string          `json:"type"`
+			Item json.RawMessage `json:"item"`
+		}
+		if json.Unmarshal(l.Payload, &env) != nil || env.Type != "item_completed" {
+			continue
+		}
+		var it item
+		if err := json.Unmarshal(env.Item, &it); err != nil {
+			s.Losses.Add("ignored:bad_item", 1)
+			continue
+		}
+		ts := ir.ParseTime(l.Timestamp)
+		switch it.Type {
+		case "UserMessage":
+			addUser(s, joinText(it.Content), ts)
+		case "AgentMessage":
+			addAssistant(s, joinText(it.Content), ts)
+		case "Reasoning":
+			s.Losses.Add("thinking", 1)
+		case "CommandExecution":
+			cmd := strings.Join(it.Command, " ")
+			if len(it.ParsedCmd) > 0 {
+				parts := make([]string, len(it.ParsedCmd))
+				for i, c := range it.ParsedCmd {
+					parts[i] = c.Cmd
+				}
+				cmd = strings.Join(parts, "; ")
+			}
+			failed := it.Status == "failed" || (it.ExitCode != nil && *it.ExitCode != 0)
+			addToolText(s, "shell", cmd, it.AggregatedOutput, failed, ts)
+		case "McpToolCall":
+			addToolText(s, it.Server+"."+it.Tool, string(it.Arguments), mcpResult(it.Result), it.Status == "failed", ts)
+		case "Extension":
+			addToolText(s, it.Kind, it.Query, string(it.Results), false, ts)
+		default:
+			s.Losses.Add("ignored:item:"+it.Type, 1)
+		}
+	}
+}
+
+func mcpResult(raw json.RawMessage) string {
+	var r struct {
+		Content []textPart `json:"content"`
+	}
+	if json.Unmarshal(raw, &r) == nil && len(r.Content) > 0 {
+		return joinText(r.Content)
+	}
+	return string(raw)
+}
+
+func readLegacy(lines []line, s *ir.Session) {
+	names := map[string]string{}
+	for _, l := range lines {
+		if l.Type != "response_item" {
+			continue
+		}
+		var it respItem
+		if err := json.Unmarshal(l.Payload, &it); err != nil {
+			s.Losses.Add("ignored:bad_item", 1)
+			continue
+		}
+		ts := ir.ParseTime(l.Timestamp)
+		switch it.Type {
+		case "message":
+			switch it.Role {
+			case "user":
+				addUser(s, joinText(it.Content), ts)
+			case "assistant":
+				addAssistant(s, joinText(it.Content), ts)
+			default:
+				s.Losses.Add("ignored:system", 1)
+			}
+		case "reasoning":
+			s.Losses.Add("thinking", 1)
+		case "function_call":
+			args := it.Arguments
+			if strings.TrimSpace(args) == "" {
+				args = "{}"
+			}
+			names[it.CallID] = it.Name
+			s.Add(ir.Event{Kind: ir.KindToolCall, ToolCallID: it.CallID, ToolName: it.Name, ArgsJSON: args, Time: ts})
+		case "custom_tool_call":
+			b, _ := json.Marshal(map[string]string{"input": it.Input})
+			names[it.CallID] = it.Name
+			s.Add(ir.Event{Kind: ir.KindToolCall, ToolCallID: it.CallID, ToolName: it.Name, ArgsJSON: string(b), Time: ts})
+		case "function_call_output", "custom_tool_call_output":
+			text, isErr := outputText(it.Output)
+			s.Add(ir.Event{Kind: ir.KindToolResult, ToolCallID: it.CallID, ToolName: names[it.CallID], Text: text, IsError: isErr, Time: ts})
+		default:
+			s.Losses.Add("ignored:item:"+it.Type, 1)
+		}
+	}
+}
+
+// outputText handles plain strings, older JSON-wrapped strings and object outputs.
+func outputText(raw json.RawMessage) (string, bool) {
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		var wrapped struct {
+			Output   string `json:"output"`
+			Metadata struct {
+				ExitCode *int `json:"exit_code"`
+			} `json:"metadata"`
+		}
+		if strings.HasPrefix(strings.TrimSpace(str), "{") && json.Unmarshal([]byte(str), &wrapped) == nil && wrapped.Output != "" {
+			return wrapped.Output, wrapped.Metadata.ExitCode != nil && *wrapped.Metadata.ExitCode != 0
+		}
+		return str, false
+	}
+	var obj struct {
+		Content string `json:"content"`
+		Output  string `json:"output"`
+		Success *bool  `json:"success"`
+	}
+	if json.Unmarshal(raw, &obj) == nil {
+		t := obj.Content
+		if t == "" {
+			t = obj.Output
+		}
+		return t, obj.Success != nil && !*obj.Success
+	}
+	return string(raw), false
+}
