@@ -32,9 +32,10 @@ type ListFilter struct {
 }
 
 type WriteOptions struct {
-	Cwd    string // target working directory; "" means the source session's cwd
-	DryRun bool
-	Now    time.Time
+	Cwd          string // target working directory; "" means the source session's cwd
+	DryRun       bool
+	Experimental bool // allow native writes to unverified target versions
+	Now          time.Time
 }
 
 type WriteResult struct {

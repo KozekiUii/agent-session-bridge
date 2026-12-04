@@ -1,14 +1,12 @@
 package agy
 
 import (
-	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter"
-	"github.com/KozekiUii/agent-session-bridge/internal/errs"
 	"github.com/KozekiUii/agent-session-bridge/internal/ir"
 	"github.com/KozekiUii/agent-session-bridge/internal/proc"
 )
@@ -46,9 +44,23 @@ var (
 	}
 )
 
+var processRunning = proc.Running
+
+// SetRunningCheck overrides the process detection function used by Antigravity
+// adapters (intended for deterministic cross-package tests) and returns a
+// restore callback.
+func SetRunningCheck(fn func(func(string) bool) (bool, error)) func() {
+	prev := processRunning
+	processRunning = fn
+	return func() { processRunning = prev }
+}
+
 type Adapter struct {
-	variant Variant
-	home    string
+	variant           Variant
+	home              string
+	runningFn         func() (bool, error)
+	versionFn         func() string
+	beforeProtoSwapFn func(protoPath string)
 }
 
 func New(v Variant, home string) *Adapter { return &Adapter{variant: v, home: home} }
@@ -74,21 +86,34 @@ func (a *Adapter) files() []string {
 	return out
 }
 
+func (a *Adapter) isRunning() (bool, error) {
+	if a.runningFn != nil {
+		return a.runningFn()
+	}
+	if a.variant.MatchExe == nil {
+		return false, nil
+	}
+	return processRunning(a.variant.MatchExe)
+}
+
+func (a *Adapter) detectVersion() string {
+	if a.versionFn != nil {
+		return a.versionFn()
+	}
+	if a.variant.VersionCmd == "" {
+		return ""
+	}
+	return proc.Version(a.variant.VersionCmd)
+}
+
 func (a *Adapter) Detect() adapter.Installation {
-	running := false
-	if a.variant.MatchExe != nil {
-		running, _ = proc.Running(a.variant.MatchExe)
-	}
-	ver := ""
-	if a.variant.VersionCmd != "" {
-		ver = proc.Version(a.variant.VersionCmd)
-	}
+	running, _ := a.isRunning()
 	return adapter.Installation{
 		Tool:       a.variant.Name,
 		Home:       a.home,
 		HomeExists: adapter.DirExists(a.home),
 		Sessions:   len(a.files()),
-		Version:    ver,
+		Version:    a.detectVersion(),
 		Running:    running,
 	}
 }
@@ -137,15 +162,6 @@ func (a *Adapter) List(f adapter.ListFilter) ([]adapter.SessionInfo, error) {
 		out = append(out, info)
 	}
 	return adapter.ApplyFilter(out, f), nil
-}
-
-func (a *Adapter) Preflight(adapter.WriteOptions) error {
-	return fmt.Errorf("%w: native write for %s is not available yet (planned for M3 with --experimental); omit --mode or use --mode handoff",
-		errs.ErrUnsupported, a.variant.Name)
-}
-
-func (a *Adapter) Write(_ *ir.Session, opt adapter.WriteOptions) (adapter.WriteResult, error) {
-	return adapter.WriteResult{}, a.Preflight(opt)
 }
 
 func matchDesktopExe(exe string) bool {

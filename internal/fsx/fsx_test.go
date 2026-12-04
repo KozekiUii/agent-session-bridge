@@ -68,3 +68,22 @@ func TestPrivateDirUsesASBHome(t *testing.T) {
 		t.Fatalf("dir not created: %v", err)
 	}
 }
+
+func TestReplaceFileOverwritesAtomically(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "cache.pb")
+	if err := ReplaceFile(p, []byte("v1")); err != nil {
+		t.Fatalf("ReplaceFile create: %v", err)
+	}
+	if err := ReplaceFile(p, []byte("v2-longer")); err != nil {
+		t.Fatalf("ReplaceFile overwrite: %v", err)
+	}
+	got, err := os.ReadFile(p)
+	if err != nil || string(got) != "v2-longer" {
+		t.Fatalf("got %q (%v), want v2-longer", got, err)
+	}
+	ents, _ := os.ReadDir(dir)
+	if len(ents) != 1 || ents[0].Name() != "cache.pb" {
+		t.Fatalf("leftover files: %v", ents)
+	}
+}
