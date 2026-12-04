@@ -1,13 +1,17 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter/agy"
 	_ "modernc.org/sqlite"
@@ -220,5 +224,82 @@ func TestMigrateAntigravityNativeExperimentalFlag(t *testing.T) {
 	argsVer := append([]string{"migrate", "claude:1111", "--to", "agy-cli", "--mode", "native", "--json"}, h...)
 	if code := run(argsVer, &out, &errOut); code != 0 {
 		t.Fatalf("verified 1.5.23 without --experimental: code=%d err=%s", code, errOut.String())
+	}
+}
+
+func TestNoArgsNonTTYReturnsUsage(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := runWith(nil, strings.NewReader(""), &out, &errOut, false); code != 2 || !strings.Contains(errOut.String(), "asb ui") {
+		t.Fatalf("no-arg non-TTY: code=%d err=%q", code, errOut.String())
+	}
+}
+
+func TestUIFlagValidation(t *testing.T) {
+	cases := [][]string{
+		{"ui", "--addr", "0.0.0.0:9999"},
+		{"ui", "--json"},
+		{"ui", "unexpected-positional"},
+	}
+	for _, args := range cases {
+		var out, errOut bytes.Buffer
+		if code := runWith(args, strings.NewReader(""), &out, &errOut, false); code != 2 {
+			t.Errorf("%v: code=%d err=%q, want 2", args, code, errOut.String())
+		}
+	}
+}
+
+func TestUICommandLifecycle(t *testing.T) {
+	h := homeArgs(t, `D:\work\calc`)
+	pr, pw := io.Pipe()
+	var errOut bytes.Buffer
+	codeCh := make(chan int, 1)
+	go func() {
+		args := append([]string{"ui", "--no-open", "--addr", "127.0.0.1:0"}, h...)
+		codeCh <- runWith(args, strings.NewReader(""), pw, &errOut, false)
+		pw.Close()
+	}()
+
+	br := bufio.NewReader(pr)
+	line, err := br.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read startup line: %v (stderr=%s)", err, errOut.String())
+	}
+	go io.Copy(io.Discard, br)
+
+	idx := strings.Index(line, "http://127.0.0.1:")
+	if idx < 0 {
+		t.Fatalf("unexpected startup output: %q", line)
+	}
+	launchURL := strings.TrimSpace(line[idx:])
+	base, token, ok := strings.Cut(launchURL, "/?token=")
+	if !ok || len(token) != 64 {
+		t.Fatalf("malformed launchURL: %q", launchURL)
+	}
+
+	// Verify /api/doctor responds while running.
+	req, _ := http.NewRequest("GET", base+"/api/doctor", nil)
+	req.Header.Set("X-ASB-Token", token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("doctor req: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+
+	// Shut down cleanly via /api/shutdown.
+	sreq, _ := http.NewRequest("POST", base+"/api/shutdown", nil)
+	sreq.Header.Set("X-ASB-Token", token)
+	sresp, err := http.DefaultClient.Do(sreq)
+	if err != nil || sresp.StatusCode != 200 {
+		t.Fatalf("shutdown req: resp=%v err=%v", sresp, err)
+	}
+	sresp.Body.Close()
+
+	select {
+	case code := <-codeCh:
+		if code != 0 {
+			t.Fatalf("ui exit code = %d, want 0 (stderr=%s)", code, errOut.String())
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ui command did not exit after shutdown")
 	}
 }

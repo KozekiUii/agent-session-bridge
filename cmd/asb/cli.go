@@ -2,12 +2,14 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
 	"text/tabwriter"
@@ -18,11 +20,14 @@ import (
 	"github.com/KozekiUii/agent-session-bridge/internal/fsx"
 	"github.com/KozekiUii/agent-session-bridge/internal/ir"
 	"github.com/KozekiUii/agent-session-bridge/internal/registry"
+	"github.com/KozekiUii/agent-session-bridge/internal/webui"
 )
 
 const usageText = `asb - migrate coding-agent sessions between Claude Code, Codex, Pi and Antigravity
 
 Usage:
+  asb         Launch the local Web UI when run interactively (e.g. double-click asb.exe)
+  asb ui      [--addr 127.0.0.1:0] [--no-open]
   asb list    [--from <tool>] [--cwd <dir> | --all] [--include-empty] [--limit N] [--json]
   asb inspect <session> [--from <tool>] [--json]
   asb migrate [<session>] --to <tool> [--from <tool>] [--latest] [--mode native|handoff]
@@ -42,33 +47,39 @@ type env struct {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	return runWith(args, os.Stdin, stdout, stderr, stdinIsTTY())
+	return runWith(args, os.Stdin, stdout, stderr, isInteractiveTerminal())
 }
 
 func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, tty bool) int {
-	if len(args) == 0 {
-		fmt.Fprint(stderr, usageText)
-		return 2
-	}
 	e := &env{stdin: stdin, stdout: stdout, stderr: stderr, isTTY: tty}
 	var err error
-	switch args[0] {
-	case "version":
-		fmt.Fprintf(stdout, "asb %s\n", version)
-	case "help", "-h", "--help":
-		fmt.Fprint(stdout, usageText)
-	case "list":
-		err = e.list(args[1:])
-	case "inspect":
-		err = e.inspect(args[1:])
-	case "migrate":
-		err = e.migrate(args[1:])
-	case "export":
-		err = e.export(args[1:])
-	case "doctor":
-		err = e.doctor(args[1:])
-	default:
-		err = fmt.Errorf("%w: unknown command %q", errs.ErrUsage, args[0])
+	if len(args) == 0 {
+		if !e.isTTY {
+			fmt.Fprint(stderr, usageText)
+			return 2
+		}
+		err = e.ui(nil)
+	} else {
+		switch args[0] {
+		case "version":
+			fmt.Fprintf(stdout, "asb %s\n", version)
+		case "help", "-h", "--help":
+			fmt.Fprint(stdout, usageText)
+		case "ui":
+			err = e.ui(args[1:])
+		case "list":
+			err = e.list(args[1:])
+		case "inspect":
+			err = e.inspect(args[1:])
+		case "migrate":
+			err = e.migrate(args[1:])
+		case "export":
+			err = e.export(args[1:])
+		case "doctor":
+			err = e.doctor(args[1:])
+		default:
+			err = fmt.Errorf("%w: unknown command %q", errs.ErrUsage, args[0])
+		}
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "asb: %v\n", err)
@@ -78,11 +89,6 @@ func runWith(args []string, stdin io.Reader, stdout, stderr io.Writer, tty bool)
 		return errs.ExitCode(err)
 	}
 	return 0
-}
-
-func stdinIsTTY() bool {
-	st, err := os.Stdin.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
 }
 
 type homeFlags map[string]string
@@ -103,10 +109,15 @@ type cmdFlags struct {
 	json  bool
 }
 
-func newFlags(name string, stderr io.Writer) *cmdFlags {
+func newBaseFlags(name string, stderr io.Writer) *cmdFlags {
 	c := &cmdFlags{fs: flag.NewFlagSet(name, flag.ContinueOnError), homes: homeFlags{}}
 	c.fs.SetOutput(stderr)
 	c.fs.Var(c.homes, "home", "override a tool home: <tool>=<dir> (repeatable)")
+	return c
+}
+
+func newFlags(name string, stderr io.Writer) *cmdFlags {
+	c := newBaseFlags(name, stderr)
 	c.fs.BoolVar(&c.json, "json", false, "machine-readable JSON output")
 	return c
 }
@@ -403,4 +414,36 @@ func (e *env) doctor(args []string) error {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%s\t%s\n", i.Tool, i.Home, yes(i.HomeExists), i.Sessions, i.Version, yes(i.Running))
 	}
 	return tw.Flush()
+}
+
+func (e *env) ui(args []string) error {
+	c := newBaseFlags("ui", e.stderr)
+	addr := c.fs.String("addr", "127.0.0.1:0", "loopback listen address (127.0.0.1, localhost, or [::1])")
+	noOpen := c.fs.Bool("no-open", false, "print the local URL without opening the default browser")
+	pos, err := c.parse(args)
+	if err != nil {
+		return err
+	}
+	if len(pos) > 0 {
+		return fmt.Errorf("%w: ui takes no positional arguments", errs.ErrUsage)
+	}
+	reg, err := c.registry()
+	if err != nil {
+		return err
+	}
+	srv := webui.New(reg, version)
+	ln, launchURL, err := srv.Listen(*addr)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(e.stdout, "asb %s Web UI: %s\n", version, launchURL)
+	fmt.Fprintln(e.stdout, `Press Ctrl+C or click "关闭服务" in the browser to stop.`)
+	if !*noOpen {
+		if oerr := webui.OpenBrowser(launchURL); oerr != nil {
+			fmt.Fprintf(e.stderr, "asb: could not open browser automatically (%v); open the URL above manually\n", oerr)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return srv.Serve(ctx, ln)
 }
