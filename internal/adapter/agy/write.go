@@ -38,6 +38,12 @@ var verifiedVersions = map[string]map[string]bool{
 	NameCLI: {"1.5.23": true},
 }
 
+// IsVerifiedVersion reports whether tool+version has passed live native write
+// verification and may run --mode native without --experimental.
+func IsVerifiedVersion(tool, version string) bool {
+	return verifiedVersions[tool][strings.TrimSpace(version)]
+}
+
 var insertedSummaryColumns = map[string]bool{
 	"conversation_id":            true,
 	"title":                      true,
