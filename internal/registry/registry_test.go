@@ -1,0 +1,89 @@
+package registry
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/KozekiUii/agent-session-bridge/internal/errs"
+)
+
+func copyFile(t *testing.T, src, dst string) {
+	t.Helper()
+	b, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Dir(dst), 0o700)
+	if err := os.WriteFile(dst, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// homes builds temp homes holding one fixture session per tool.
+func homes(t *testing.T) map[string]string {
+	root := t.TempDir()
+	h := map[string]string{
+		"claude": filepath.Join(root, "claude"),
+		"codex":  filepath.Join(root, "codex"),
+		"pi":     filepath.Join(root, "pi"),
+	}
+	copyFile(t, "../adapter/claude/testdata/basic.jsonl",
+		filepath.Join(h["claude"], "projects", "D--work-calc", "11111111-1111-4111-8111-111111111111.jsonl"))
+	copyFile(t, "../adapter/codex/testdata/paginated.jsonl",
+		filepath.Join(h["codex"], "sessions", "2026", "12", "01", "rollout-2026-12-01T10-00-00-01900000-0000-7000-8000-000000000001.jsonl"))
+	copyFile(t, "../adapter/pi/testdata/basic.jsonl",
+		filepath.Join(h["pi"], "sessions", "--D--work-calc--", "2026-12-01T10-00-00-000Z_01900000-0000-7000-8000-0000000000aa.jsonl"))
+	return h
+}
+
+func TestResolveHomesPrecedence(t *testing.T) {
+	env := map[string]string{"ASB_CODEX_HOME": `X:\asb-codex`, "CODEX_HOME": `X:\native-codex`, "CLAUDE_CONFIG_DIR": `X:\claude-native`}
+	got, err := ResolveHomes(map[string]string{"pi": `X:\flag-pi`}, func(k string) string { return env[k] }, `C:\Users\u`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["pi"] != `X:\flag-pi` || got["codex"] != `X:\asb-codex` || got["claude"] != `X:\claude-native` {
+		t.Fatalf("got %v", got)
+	}
+	got, _ = ResolveHomes(nil, func(string) string { return "" }, `C:\Users\u`)
+	if got["pi"] != filepath.Join(`C:\Users\u`, ".pi", "agent") {
+		t.Fatalf("default pi home = %s", got["pi"])
+	}
+	if _, err := ResolveHomes(map[string]string{"nope": "x"}, func(string) string { return "" }, "u"); !errors.Is(err, errs.ErrUsage) {
+		t.Fatalf("unknown --home key accepted: %v", err)
+	}
+}
+
+func TestFind(t *testing.T) {
+	r := New(homes(t))
+	a, info, err := r.Find("codex:0190", "")
+	if err != nil || a.Name() != "codex" || info.ID != "01900000-0000-7000-8000-000000000001" {
+		t.Fatalf("tool:prefix = %v %+v %v", a, info, err)
+	}
+	if _, _, err := r.Find("0190", ""); !errors.Is(err, errs.ErrUsage) {
+		t.Fatalf("ambiguous prefix (codex+pi) must be a usage error, got %v", err)
+	}
+	if a, _, err := r.Find("1111", ""); err != nil || a.Name() != "claude" {
+		t.Fatalf("unique prefix: %v %v", a, err)
+	}
+	if _, _, err := r.Find("zzzz", ""); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("missing: %v", err)
+	}
+	p := filepath.Join(r.adapters["pi"].Home(), "sessions", "--D--work-calc--", "2026-12-01T10-00-00-000Z_01900000-0000-7000-8000-0000000000aa.jsonl")
+	if a, info, err := r.Find(p, ""); err != nil || a.Name() != "pi" || info.Path != p {
+		t.Fatalf("path sniff: %v %+v %v", a, info, err)
+	}
+}
+
+func TestLatest(t *testing.T) {
+	r := New(homes(t))
+	a, info, err := r.Latest("claude", `D:\work\calc`)
+	if err != nil || a.Name() != "claude" || info.Tool != "claude" {
+		t.Fatalf("latest = %v %+v %v", a, info, err)
+	}
+	if _, _, err := r.Latest("", `D:\nowhere`); !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
