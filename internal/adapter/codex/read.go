@@ -1,8 +1,13 @@
 package codex
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
+	"os"
 	"sort"
 	"strings"
 	"time"
@@ -12,7 +17,71 @@ import (
 	"github.com/KozekiUii/agent-session-bridge/internal/ir"
 	"github.com/KozekiUii/agent-session-bridge/internal/jsonl"
 	"github.com/KozekiUii/agent-session-bridge/internal/render"
+	"github.com/klauspost/compress/zstd"
 )
+
+var (
+	maxZstBytes int64 = 128 << 20
+	utf8BOM           = []byte("\xef\xbb\xbf")
+)
+
+// IsZst reports whether path points to a Zstandard-compressed rollout file.
+func IsZst(path string) bool {
+	low := strings.ToLower(path)
+	return strings.HasSuffix(low, ".jsonl.zst") || strings.HasSuffix(low, ".zst")
+}
+
+// ReadFirstLine returns the first line of a plain .jsonl or compressed .jsonl.zst
+// rollout without decompressing the entire file.
+func ReadFirstLine(path string, max int) ([]byte, error) {
+	if !IsZst(path) {
+		return fsx.ReadFirstLine(path, max)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	defer f.Close()
+	dec, err := zstd.NewReader(f, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
+	if err != nil {
+		return nil, fmt.Errorf("%w: zstd init %s: %v", errs.ErrUnsupported, path, err)
+	}
+	defer dec.Close()
+	r := bufio.NewReaderSize(dec, 64<<10)
+	var out []byte
+	for {
+		chunk, err := r.ReadSlice('\n')
+		out = append(out, chunk...)
+		if len(out) > max {
+			return nil, fmt.Errorf("%w: first line of %s exceeds %d bytes", errs.ErrUnsupported, path, max)
+		}
+		if err == nil || errors.Is(err, io.EOF) {
+			break
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, fmt.Errorf("%w: decompress %s: %v", errs.ErrUnsupported, path, err)
+	}
+	return bytes.TrimRight(bytes.TrimPrefix(out, utf8BOM), "\r\n"), nil
+}
+
+func decompressZst(raw []byte, path string) ([]byte, error) {
+	dec, err := zstd.NewReader(bytes.NewReader(raw), zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxMemory(128<<20))
+	if err != nil {
+		return nil, fmt.Errorf("%w: zstd init %s: %v", errs.ErrUnsupported, path, err)
+	}
+	defer dec.Close()
+	limit := maxZstBytes
+	out, err := io.ReadAll(io.LimitReader(dec, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("%w: decompress %s: %v", errs.ErrUnsupported, path, err)
+	}
+	if int64(len(out)) > limit {
+		return nil, fmt.Errorf("%w: decompressed %s exceeds %d bytes", errs.ErrUnsupported, path, limit)
+	}
+	return out, nil
+}
 
 // injectedPrefixes mark harness-injected "user" messages that are not real user turns.
 var injectedPrefixes = []string{"<environment_context>", "<user_instructions>", "# AGENTS.md",
@@ -91,6 +160,12 @@ func (a *Adapter) Read(path string) (*ir.Session, error) {
 	data, err := fsx.ReadStable(path)
 	if err != nil {
 		return nil, err
+	}
+	if IsZst(path) {
+		data, err = decompressZst(data, path)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return parse(data, path)
 }

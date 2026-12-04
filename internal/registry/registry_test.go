@@ -1,12 +1,14 @@
 package registry
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/KozekiUii/agent-session-bridge/internal/errs"
+	"github.com/klauspost/compress/zstd"
 )
 
 func copyFile(t *testing.T, src, dst string) {
@@ -85,5 +87,32 @@ func TestLatest(t *testing.T) {
 	}
 	if _, _, err := r.Latest("", `D:\nowhere`); !errors.Is(err, errs.ErrNotFound) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSniffCodexZst(t *testing.T) {
+	raw, err := os.ReadFile("../adapter/codex/testdata/paginated.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	w, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Write(raw)
+	w.Close()
+	p := filepath.Join(t.TempDir(), "rollout-2026-12-01T10-00-00-01900000-0000-7000-8000-000000000001.jsonl.zst")
+	if err := os.WriteFile(p, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tool, err := Sniff(p)
+	if err != nil || tool != "codex" {
+		t.Fatalf("Sniff(.jsonl.zst) = %q, %v", tool, err)
+	}
+	r := New(homes(t))
+	a, info, err := r.Find(p, "")
+	if err != nil || a.Name() != "codex" || info.Path != p {
+		t.Fatalf("Find(.jsonl.zst) = %v %+v %v", a, info, err)
 	}
 }

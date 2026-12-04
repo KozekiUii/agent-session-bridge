@@ -11,7 +11,6 @@ import (
 
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter"
 	"github.com/KozekiUii/agent-session-bridge/internal/errs"
-	"github.com/KozekiUii/agent-session-bridge/internal/fsx"
 	"github.com/KozekiUii/agent-session-bridge/internal/jsonl"
 	"github.com/KozekiUii/agent-session-bridge/internal/proc"
 )
@@ -36,7 +35,7 @@ func (a *Adapter) files() []string {
 			if err != nil {
 				return nil // missing roots are fine
 			}
-			if !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") && strings.HasSuffix(d.Name(), ".jsonl") {
+			if !d.IsDir() && strings.HasPrefix(d.Name(), "rollout-") && (strings.HasSuffix(d.Name(), ".jsonl") || strings.HasSuffix(d.Name(), ".jsonl.zst")) {
 				out = append(out, p)
 			}
 			return nil
@@ -78,7 +77,7 @@ func (a *Adapter) List(f adapter.ListFilter) ([]adapter.SessionInfo, error) {
 		if err != nil {
 			continue
 		}
-		first, err := fsx.ReadFirstLine(p, 8<<20)
+		first, err := ReadFirstLine(p, 8<<20)
 		if err != nil {
 			continue
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/KozekiUii/agent-session-bridge/internal/errs"
 	"github.com/KozekiUii/agent-session-bridge/internal/ir"
 	"github.com/KozekiUii/agent-session-bridge/internal/render"
+	"github.com/klauspost/compress/zstd"
 )
 
 func summarize(evs []ir.Event) []string {
@@ -199,5 +200,80 @@ func TestReadPaginatedAdditionalItemsAndInjectedPrefixes(t *testing.T) {
 	wantLoss := "compaction_omitted=1, ignored:injected_context=2, image=1, tool_as_text=3"
 	if s.Losses.String() != wantLoss {
 		t.Fatalf("losses = %q, want %q", s.Losses.String(), wantLoss)
+	}
+}
+
+func compressZst(t *testing.T, data []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := zstd.NewWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestZstListAndRead(t *testing.T) {
+	raw := fixture(t, "paginated.jsonl")
+	wantSess, err := parse(raw, "paginated.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := t.TempDir()
+	dir := filepath.Join(h, "sessions", "2026", "12", "01")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(dir, "rollout-2026-12-01T10-00-00-01900000-0000-7000-8000-000000000001.jsonl.zst")
+	if err := os.WriteFile(p, compressZst(t, raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h, "session_index.jsonl"),
+		[]byte(`{"id":"01900000-0000-7000-8000-000000000001","thread_name":"Zst fix","updated_at":"2026-12-01T10:00:06.0000000Z"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := New(h)
+	if got := a.Detect().Sessions; got != 1 {
+		t.Fatalf("Detect().Sessions = %d, want 1", got)
+	}
+	list, err := a.List(adapter.ListFilter{Cwd: `D:\work\calc`})
+	if err != nil || len(list) != 1 || list[0].Title != "Zst fix" || list[0].ID != "01900000-0000-7000-8000-000000000001" {
+		t.Fatalf("list = %+v, err = %v", list, err)
+	}
+	gotSess, err := a.Read(p)
+	if err != nil {
+		t.Fatalf("Read(.jsonl.zst): %v", err)
+	}
+	if !reflect.DeepEqual(summarize(gotSess.Events), summarize(wantSess.Events)) {
+		t.Fatalf("events mismatch:\n got %q\nwant %q", summarize(gotSess.Events), summarize(wantSess.Events))
+	}
+}
+
+func TestZstRejectsCorruptAndOversized(t *testing.T) {
+	dir := t.TempDir()
+	corrupt := filepath.Join(dir, "rollout-corrupt.jsonl.zst")
+	if err := os.WriteFile(corrupt, []byte("not valid zstd data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(dir).Read(corrupt); !errors.Is(err, errs.ErrUnsupported) {
+		t.Fatalf("corrupt err = %v, want ErrUnsupported", err)
+	}
+
+	big := filepath.Join(dir, "rollout-big.jsonl.zst")
+	if err := os.WriteFile(big, compressZst(t, bytes.Repeat([]byte("a"), 4096)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	prev := maxZstBytes
+	maxZstBytes = 512
+	defer func() { maxZstBytes = prev }()
+	if _, err := New(dir).Read(big); !errors.Is(err, errs.ErrUnsupported) {
+		t.Fatalf("oversized err = %v, want ErrUnsupported", err)
 	}
 }

@@ -96,7 +96,10 @@ func (r *Registry) Find(ref, from string) (adapter.Adapter, adapter.SessionInfo,
 			}
 		}
 		a, _ := r.Get(tool)
-		return a, adapter.SessionInfo{Tool: tool, ID: strings.TrimSuffix(filepath.Base(ref), ".jsonl"), Path: ref, UpdatedAt: st.ModTime()}, nil
+		id := filepath.Base(ref)
+		id = strings.TrimSuffix(id, ".jsonl.zst")
+		id = strings.TrimSuffix(id, ".jsonl")
+		return a, adapter.SessionInfo{Tool: tool, ID: id, Path: ref, UpdatedAt: st.ModTime()}, nil
 	}
 	id := ref
 	if i := strings.Index(ref, ":"); i > 0 && contains(Names, ref[:i]) {
@@ -175,7 +178,15 @@ func (r *Registry) Latest(from, cwd string) (adapter.Adapter, adapter.SessionInf
 
 // Sniff identifies which tool wrote a session file from its first record.
 func Sniff(path string) (string, error) {
-	first, err := fsx.ReadFirstLine(path, 8<<20)
+	var (
+		first []byte
+		err   error
+	)
+	if codex.IsZst(path) {
+		first, err = codex.ReadFirstLine(path, 8<<20)
+	} else {
+		first, err = fsx.ReadFirstLine(path, 8<<20)
+	}
 	if err != nil {
 		return "", err
 	}
