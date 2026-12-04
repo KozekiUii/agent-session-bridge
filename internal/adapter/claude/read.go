@@ -46,7 +46,8 @@ type block struct {
 }
 
 var commandNoise = []string{"<command-name>", "<command-message>", "<command-args>",
-	"<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>"}
+	"<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
+	"<task-notification>"}
 
 func isCommandNoise(s string) bool {
 	t := strings.TrimSpace(s)

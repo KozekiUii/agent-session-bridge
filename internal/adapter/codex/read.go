@@ -3,6 +3,7 @@ package codex
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,9 +15,10 @@ import (
 )
 
 // injectedPrefixes mark harness-injected "user" messages that are not real user turns.
-// Task 17 completes this list against real rollouts.
 var injectedPrefixes = []string{"<environment_context>", "<user_instructions>", "# AGENTS.md",
-	"<external_codex_apps_open_page>", "<permissions instructions>"}
+	"<external_codex_apps_open_page>", "<permissions instructions>",
+	"<turn_aborted>", "<recommended_plugins>", "<subagent_notification>",
+	"<task-notification>", "<command-name>", "<command-message>", "<local-command-stdout>"}
 
 type line struct {
 	Timestamp string          `json:"timestamp"`
@@ -50,21 +52,28 @@ type textPart struct {
 
 type item struct {
 	Type      string     `json:"type"`
+	Text      string     `json:"text"`
 	Content   []textPart `json:"content"`
 	Command   []string   `json:"command"`
 	ParsedCmd []struct {
 		Cmd string `json:"cmd"`
 	} `json:"parsed_cmd"`
-	AggregatedOutput string          `json:"aggregated_output"`
-	ExitCode         *int            `json:"exit_code"`
-	Status           string          `json:"status"`
-	Server           string          `json:"server"`
-	Tool             string          `json:"tool"`
-	Arguments        json.RawMessage `json:"arguments"`
-	Result           json.RawMessage `json:"result"`
-	Kind             string          `json:"kind"`
-	Query            string          `json:"query"`
-	Results          json.RawMessage `json:"results"`
+	AggregatedOutput string `json:"aggregated_output"`
+	ExitCode         *int   `json:"exit_code"`
+	Status           string `json:"status"`
+	Stdout           string `json:"stdout"`
+	Changes          map[string]struct {
+		Type string `json:"type"`
+	} `json:"changes"`
+	Server       string          `json:"server"`
+	Tool         string          `json:"tool"`
+	Arguments    json.RawMessage `json:"arguments"`
+	Result       json.RawMessage `json:"result"`
+	ContentItems []textPart      `json:"content_items"`
+	Success      *bool           `json:"success"`
+	Kind         string          `json:"kind"`
+	Query        string          `json:"query"`
+	Results      json.RawMessage `json:"results"`
 }
 
 type respItem struct {
@@ -236,10 +245,42 @@ func readPaginated(lines []line, s *ir.Session) {
 			addToolText(s, it.Server+"."+it.Tool, string(it.Arguments), mcpResult(it.Result), it.Status == "failed", ts)
 		case "Extension":
 			addToolText(s, it.Kind, it.Query, string(it.Results), false, ts)
+		case "FileChange":
+			addToolText(s, "file_change", formatChanges(it.Changes), it.Stdout, it.Status == "failed", ts)
+		case "WebSearch":
+			addToolText(s, "web_search", it.Query, "", false, ts)
+		case "Plan":
+			addAssistant(s, it.Text, ts)
+		case "DynamicToolCall":
+			failed := it.Status == "failed" || (it.Success != nil && !*it.Success)
+			addToolText(s, it.Tool, string(it.Arguments), joinText(it.ContentItems), failed, ts)
+		case "ImageView":
+			s.Losses.Add("image", 1)
+		case "ContextCompaction":
+			s.Losses.Add("compaction_omitted", 1)
 		default:
 			s.Losses.Add("ignored:item:"+it.Type, 1)
 		}
 	}
+}
+
+func formatChanges(changes map[string]struct {
+	Type string `json:"type"`
+}) string {
+	paths := make([]string, 0, len(changes))
+	for p := range changes {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	parts := make([]string, len(paths))
+	for i, p := range paths {
+		if t := changes[p].Type; t != "" {
+			parts[i] = t + " " + p
+		} else {
+			parts[i] = p
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func mcpResult(raw json.RawMessage) string {

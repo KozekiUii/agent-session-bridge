@@ -141,3 +141,19 @@ func TestEncodeDir(t *testing.T) {
 		}
 	}
 }
+
+func TestTaskNotificationIgnored(t *testing.T) {
+	data := []byte(`{"type":"user","uuid":"u1","parentUuid":null,"isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:00.000Z","message":{"role":"user","content":"<task-notification>background job done</task-notification>"}}
+{"type":"user","uuid":"u2","parentUuid":"u1","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"user","content":"Real prompt"}}
+`)
+	s, err := parse(data, "notif.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Events) != 1 || s.Events[0].Text != "Real prompt" {
+		t.Fatalf("events = %+v", s.Events)
+	}
+	if s.DisplayTitle() != "Real prompt" || s.Losses["ignored:command"] != 1 {
+		t.Fatalf("title=%q losses=%s", s.DisplayTitle(), s.Losses)
+	}
+}

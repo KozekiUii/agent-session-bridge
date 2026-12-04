@@ -169,3 +169,35 @@ func TestWriteRollsBackWhenIndexFails(t *testing.T) {
 		t.Fatalf("rollout not rolled back: %v", found)
 	}
 }
+
+func TestReadPaginatedAdditionalItemsAndInjectedPrefixes(t *testing.T) {
+	data := []byte(`{"timestamp":"2026-12-01T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"01900000-0000-7000-8000-000000000009","timestamp":"2026-12-01T10:00:00.000Z","cwd":"D:\\work\\calc"}}
+{"timestamp":"2026-12-01T10:00:01.000Z","ordinal":1,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"<turn_aborted>cancelled</turn_aborted>"}]}}}
+{"timestamp":"2026-12-01T10:00:02.000Z","ordinal":2,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"<task-notification>done</task-notification>"}]}}}
+{"timestamp":"2026-12-01T10:00:03.000Z","ordinal":3,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"<send_user_message_question_reply>Option A</send_user_message_question_reply>"}]}}}
+{"timestamp":"2026-12-01T10:00:04.000Z","ordinal":4,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Plan","text":"# Implementation plan"}}}
+{"timestamp":"2026-12-01T10:00:05.000Z","ordinal":5,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"FileChange","changes":{"b.go":{"type":"update"},"a.go":{"type":"add"}},"status":"completed","stdout":"Updated 2 files"}}}
+{"timestamp":"2026-12-01T10:00:06.000Z","ordinal":6,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"WebSearch","query":"golang zstd"}}}
+{"timestamp":"2026-12-01T10:00:07.000Z","ordinal":7,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"DynamicToolCall","tool":"read_terminal","arguments":{},"status":"failed","success":false,"content_items":[{"type":"inputText","text":"no terminal"}]}}}
+{"timestamp":"2026-12-01T10:00:08.000Z","ordinal":8,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ImageView","path":"file:///D:/a.png"}}}
+{"timestamp":"2026-12-01T10:00:09.000Z","ordinal":9,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"ContextCompaction"}}}
+`)
+	s, err := parse(data, "extra.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"message|user|<send_user_message_question_reply>Option A</send_user_message_question_reply>||||false",
+		"message|assistant|# Implementation plan||||false",
+		"message|assistant|" + render.CallText("file_change", "add a.go, update b.go") + "\n" + render.ResultText("file_change", "Updated 2 files", false) + "||||false",
+		"message|assistant|" + render.CallText("web_search", "golang zstd") + "\n" + render.ResultText("web_search", "", false) + "||||false",
+		"message|assistant|" + render.CallText("read_terminal", "{}") + "\n" + render.ResultText("read_terminal", "no terminal", true) + "||||false",
+	}
+	if got := summarize(s.Events); !reflect.DeepEqual(got, want) {
+		t.Fatalf("events:\n got %q\nwant %q", got, want)
+	}
+	wantLoss := "compaction_omitted=1, ignored:injected_context=2, image=1, tool_as_text=3"
+	if s.Losses.String() != wantLoss {
+		t.Fatalf("losses = %q, want %q", s.Losses.String(), wantLoss)
+	}
+}
