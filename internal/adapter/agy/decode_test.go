@@ -218,6 +218,7 @@ func TestDecodeStepsRejectsInconsistentRows(t *testing.T) {
 		{"step_format nonzero", []StepRow{{Idx: 0, StepType: 14, Status: 3, StepFormat: 1, Payload: valid}}},
 		{"step_type mismatch", []StepRow{{Idx: 0, StepType: 15, Status: 3, Payload: valid}}},
 		{"status mismatch", []StepRow{{Idx: 0, StepType: 14, Status: 7, Payload: valid}}},
+		{"non-varint f1 with zero step_type", []StepRow{{Idx: 0, StepType: 0, Status: 0, Payload: pbwire.AppendString(nil, 1, "bad")}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -225,5 +226,20 @@ func TestDecodeStepsRejectsInconsistentRows(t *testing.T) {
 				t.Fatalf("err = %v, want ErrUnsupported", err)
 			}
 		})
+	}
+}
+
+func TestDecodeStepsInitializesUpdatedAtFromMainBlob(t *testing.T) {
+	t0 := time.Date(2026, 12, 4, 3, 0, 0, 0, time.UTC)
+	mainBlob := pbwire.AppendTimestamp(nil, 2, t0)
+	rows := []StepRow{
+		{Idx: 0, StepType: 14, Status: 3, Payload: buildStepPayload(14, 3, time.Time{}, nil, 19, pbwire.AppendString(nil, 2, "hi"))},
+	}
+	s, err := DecodeSteps("agy-desktop", "c", TrajMeta{MainBlob: mainBlob}, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.CreatedAt.Equal(t0) || !s.UpdatedAt.Equal(t0) {
+		t.Fatalf("CreatedAt=%v UpdatedAt=%v, want %v", s.CreatedAt, s.UpdatedAt, t0)
 	}
 }

@@ -218,6 +218,9 @@ func Inspect(src adapter.Adapter, info adapter.SessionInfo) (Stats, error) {
 	if err != nil {
 		return Stats{}, fmt.Errorf("read %s: %w", info.Ref(), err)
 	}
+	if s.SourceID != "" {
+		info.ID = s.SourceID
+	}
 	st := Stats{Source: info, Title: s.DisplayTitle(), Cwd: s.Cwd, Model: s.Model,
 		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt, Counts: map[string]int{}, Losses: s.Losses}
 	for _, e := range s.Events {

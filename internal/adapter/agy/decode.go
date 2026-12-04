@@ -83,6 +83,7 @@ func DecodeSteps(tool, id string, meta TrajMeta, rows []StepRow) (*ir.Session, e
 		s.Cwd = cwd
 		if !created.IsZero() {
 			s.CreatedAt = created
+			s.UpdatedAt = created
 		}
 	}
 	for i, row := range rows {
@@ -96,11 +97,11 @@ func DecodeSteps(tool, id string, meta TrajMeta, rows []StepRow) (*ir.Session, e
 		if err != nil {
 			return nil, fmt.Errorf("decode agy step %d payload: %w", row.Idx, err)
 		}
-		if v, _ := pbwire.FirstVarint(fields, 1); int(v) != row.StepType {
-			return nil, fmt.Errorf("%w: agy step %d type mismatch (row=%d, payload=%d)", errs.ErrUnsupported, row.Idx, row.StepType, v)
+		if !matchHeaderVarint(fields, 1, row.StepType) {
+			return nil, fmt.Errorf("%w: agy step %d type mismatch (row=%d)", errs.ErrUnsupported, row.Idx, row.StepType)
 		}
-		if v, _ := pbwire.FirstVarint(fields, 4); int(v) != row.Status {
-			return nil, fmt.Errorf("%w: agy step %d status mismatch (row=%d, payload=%d)", errs.ErrUnsupported, row.Idx, row.Status, v)
+		if !matchHeaderVarint(fields, 4, row.Status) {
+			return nil, fmt.Errorf("%w: agy step %d status mismatch (row=%d)", errs.ErrUnsupported, row.Idx, row.Status)
 		}
 
 		stepTime, linkedCall, err := decodeStepMetadata(fields, row.Metadata)
@@ -281,6 +282,26 @@ func decodeToolCall(raw []byte) (id, name, argsJSON string, err error) {
 	name, _ = pbwire.FirstString(fields, 2)
 	argsJSON, _ = pbwire.FirstString(fields, 3)
 	return id, name, argsJSON, nil
+}
+
+func matchHeaderVarint(fields []pbwire.Field, num uint32, want int) bool {
+	if want < 0 {
+		return false
+	}
+	found := false
+	for _, f := range fields {
+		if f.Num != num {
+			continue
+		}
+		if f.Type != pbwire.WireVarint {
+			return false
+		}
+		if f.Varint != uint64(want) {
+			return false
+		}
+		found = true
+	}
+	return found || want == 0
 }
 
 func hasNonEmptyBytes(fields []pbwire.Field, num uint32) bool {

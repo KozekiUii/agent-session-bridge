@@ -123,6 +123,14 @@ func TestMigrateFilePathPrintsRealSessionID(t *testing.T) {
 	if !strings.Contains(out.String(), "codex:01900000-0000-7000-8000-000000000002") {
 		t.Fatalf("missing real session ID in output:\n%s", out.String())
 	}
+	out.Reset()
+	errOut.Reset()
+	if code := run(append([]string{"inspect", rollout}, h...), &out, &errOut); code != 0 {
+		t.Fatalf("inspect code=%d err=%s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "codex:rollout-") || !strings.Contains(out.String(), "codex:01900000-0000-7000-8000-000000000002") {
+		t.Fatalf("inspect printed wrong session ID:\n%s", out.String())
+	}
 }
 
 func TestDoctorShowsFiveEndpoints(t *testing.T) {

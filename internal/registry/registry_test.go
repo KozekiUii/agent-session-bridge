@@ -145,4 +145,24 @@ func TestSniffAntigravitySQLite(t *testing.T) {
 	if tool, err := Sniff(cliDB); err != nil || tool != "agy-cli" {
 		t.Fatalf("Sniff(cli) = %q, %v", tool, err)
 	}
+	// Custom --home agy-cli=<dir> without "antigravity-cli" in path must resolve to agy-cli in Find.
+	h := homes(t)
+	customCLI := filepath.Join(root, "my-custom-cli-store")
+	customDB := filepath.Join(customCLI, "conversations", "c2.db")
+	if err := os.MkdirAll(filepath.Dir(customDB), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(customDB, magic, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h["agy-cli"] = customCLI
+	a, _, err := New(h).Find(customDB, "")
+	if err != nil || a.Name() != "agy-cli" {
+		t.Fatalf("Find(custom agy-cli home) = %v, %v", a, err)
+	}
+	// Relative path inside antigravity-cli/conversations must still sniff as agy-cli.
+	t.Chdir(filepath.Join(root, "antigravity-cli"))
+	if tool, err := Sniff(filepath.Join("conversations", "cli-1.db")); err != nil || tool != "agy-cli" {
+		t.Fatalf("Sniff(relative cli) = %q, %v", tool, err)
+	}
 }

@@ -14,6 +14,8 @@ const (
 	MaxFields       = 100000
 	MaxMessageBytes = 64 << 20
 	maxFieldNumber  = (1 << 29) - 1
+	minTimestampSec = -62135596800 // 0001-01-01T00:00:00Z
+	maxTimestampSec = 253402300799 // 9999-12-31T23:59:59Z
 )
 
 type WireType uint8
@@ -112,6 +114,9 @@ func DecodeTimestamp(buf []byte) (time.Time, error) {
 				return time.Time{}, fmt.Errorf("%w: timestamp seconds has wire type %d", errs.ErrUnsupported, f.Type)
 			}
 			sec = int64(f.Varint)
+			if sec < minTimestampSec || sec > maxTimestampSec {
+				return time.Time{}, fmt.Errorf("%w: timestamp seconds out of range: %d", errs.ErrUnsupported, sec)
+			}
 			hasAny = true
 		case 2:
 			if f.Type != WireVarint {

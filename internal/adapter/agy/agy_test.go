@@ -290,3 +290,40 @@ func TestExeMatchers(t *testing.T) {
 		t.Fatal("desktop exe falsely matched cli")
 	}
 }
+
+func TestReadUsesStoreOwnSummariesOnly(t *testing.T) {
+	t.Setenv("ASB_HOME", t.TempDir())
+	t0 := time.Date(2026, 12, 4, 3, 0, 0, 0, time.UTC)
+	mainBlob, rows := sampleRows(t0)
+	id := "eeee5555-5555-4555-8555-555555555555"
+
+	liveHome := t.TempDir()
+	createSummariesDB(t, liveHome, []testSummary{
+		{ID: id, Title: "LIVE HOME TITLE", StepCount: 4, WorkspaceURIs: `["file:///D:/live"]`, LastUserIdx: 0},
+	})
+	backupHome := t.TempDir()
+	backupPath := filepath.Join(backupHome, "conversations", id+".db")
+	createConvDB(t, backupPath, 1, 4, 1, id, mainBlob, rows, false)
+	createSummariesDB(t, backupHome, []testSummary{
+		{ID: id, Title: "BACKUP STORE TITLE", StepCount: 4, WorkspaceURIs: `["file:///D:/backup"]`, LastUserIdx: 0},
+	})
+
+	desk := NewDesktop(liveHome)
+	s, err := desk.Read(backupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Title != "BACKUP STORE TITLE" {
+		t.Fatalf("backup DB title = %q, want BACKUP STORE TITLE", s.Title)
+	}
+
+	standalone := filepath.Join(t.TempDir(), id+".db")
+	createConvDB(t, standalone, 1, 4, 1, id, mainBlob, rows, false)
+	s2, err := desk.Read(standalone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.Title == "LIVE HOME TITLE" {
+		t.Fatalf("standalone DB was contaminated by live home summaries: %q", s2.Title)
+	}
+}

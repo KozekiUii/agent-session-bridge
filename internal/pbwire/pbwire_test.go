@@ -143,4 +143,13 @@ func TestDecodeTimestampValidation(t *testing.T) {
 	if _, err := DecodeTimestamp(bad); !errors.Is(err, errs.ErrUnsupported) {
 		t.Fatalf("bad nanos err = %v, want ErrUnsupported", err)
 	}
+	tooLarge := AppendVarint(nil, 1, 300000000000)
+	if _, err := DecodeTimestamp(tooLarge); !errors.Is(err, errs.ErrUnsupported) {
+		t.Fatalf("tooLarge sec err = %v, want ErrUnsupported", err)
+	}
+	negSec := int64(-70000000000)
+	tooSmall := AppendVarint(nil, 1, uint64(negSec))
+	if _, err := DecodeTimestamp(tooSmall); !errors.Is(err, errs.ErrUnsupported) {
+		t.Fatalf("tooSmall sec err = %v, want ErrUnsupported", err)
+	}
 }

@@ -112,9 +112,10 @@ func (a *Adapter) Read(path string) (*ir.Session, error) {
 		return nil, err
 	}
 
-	// Enrich title (and fallback cwd) from conversation_summaries.db when present.
-	sumHome := a.home
-	if sumHome == "" && strings.EqualFold(filepath.Base(filepath.Dir(path)), "conversations") {
+	// Derive conversation_summaries.db strictly from the DB's own store root when
+	// inside a conversations/ directory; standalone DB files skip summaries lookup.
+	var sumHome string
+	if strings.EqualFold(filepath.Base(filepath.Dir(path)), "conversations") {
 		sumHome = filepath.Dir(filepath.Dir(path))
 	}
 	if summaries := loadSummaries(sumHome); len(summaries) > 0 {

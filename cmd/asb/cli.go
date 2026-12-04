@@ -290,7 +290,7 @@ func (e *env) inspect(args []string) error {
 		return writeJSON(e.stdout, st)
 	}
 	fmt.Fprintf(e.stdout, "Session: %s\nFile:    %s\nTitle:   %s\nCwd:     %s\nModel:   %s\nEvents:  %s\nLosses:  %s\n",
-		info.Ref(), info.Path, st.Title, st.Cwd, st.Model, ir.Losses(st.Counts), st.Losses)
+		st.Source.Ref(), st.Source.Path, st.Title, st.Cwd, st.Model, ir.Losses(st.Counts), st.Losses)
 	return nil
 }
 

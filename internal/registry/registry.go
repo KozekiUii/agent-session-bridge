@@ -100,6 +100,13 @@ func (r *Registry) Find(ref, from string) (adapter.Adapter, adapter.SessionInfo,
 			if tool, err = Sniff(ref); err != nil {
 				return nil, none, err
 			}
+			if tool == agy.NameDesktop || tool == agy.NameCLI {
+				if isWithin(r.adapters[agy.NameCLI].Home(), ref) {
+					tool = agy.NameCLI
+				} else if isWithin(r.adapters[agy.NameDesktop].Home(), ref) {
+					tool = agy.NameDesktop
+				}
+			}
 		}
 		a, _ := r.Get(tool)
 		id := filepath.Base(ref)
@@ -186,7 +193,11 @@ func (r *Registry) Latest(from, cwd string) (adapter.Adapter, adapter.SessionInf
 // Sniff identifies which tool wrote a session file from its magic bytes or first record.
 func Sniff(path string) (string, error) {
 	if sqlitex.IsSQLiteFile(path) {
-		norm := strings.ToLower(filepath.ToSlash(path))
+		abs := path
+		if a, err := filepath.Abs(path); err == nil {
+			abs = a
+		}
+		norm := strings.ToLower(filepath.ToSlash(abs))
 		if strings.Contains(norm, "/antigravity-cli/") {
 			return agy.NameCLI, nil
 		}
@@ -223,6 +234,26 @@ func Sniff(path string) (string, error) {
 		return claude.Name, nil
 	}
 	return "", fmt.Errorf("%w: cannot tell which tool wrote %s; pass --from", errs.ErrUnsupported, path)
+}
+
+func isWithin(dir, target string) bool {
+	if dir == "" || target == "" {
+		return false
+	}
+	absDir, err1 := filepath.Abs(dir)
+	absTarget, err2 := filepath.Abs(target)
+	if err1 != nil || err2 != nil {
+		return false
+	}
+	if os.PathSeparator == '\\' {
+		absDir = strings.ToLower(absDir)
+		absTarget = strings.ToLower(absTarget)
+	}
+	rel, err := filepath.Rel(absDir, absTarget)
+	if err != nil || rel == "." || rel == ".." {
+		return false
+	}
+	return !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
 func contains(list []string, s string) bool {
