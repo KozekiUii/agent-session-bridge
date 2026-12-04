@@ -1,0 +1,266 @@
+// Package app orchestrates migrations: read → prepare → choose mode → write → manifest.
+package app
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/KozekiUii/agent-session-bridge/internal/adapter"
+	"github.com/KozekiUii/agent-session-bridge/internal/errs"
+	"github.com/KozekiUii/agent-session-bridge/internal/fsx"
+	"github.com/KozekiUii/agent-session-bridge/internal/handoff"
+	"github.com/KozekiUii/agent-session-bridge/internal/ids"
+	"github.com/KozekiUii/agent-session-bridge/internal/ir"
+	"github.com/KozekiUii/agent-session-bridge/internal/pairing"
+	"github.com/KozekiUii/agent-session-bridge/internal/registry"
+	"github.com/KozekiUii/agent-session-bridge/internal/render"
+)
+
+const (
+	ModeNative  = "native"
+	ModeHandoff = "handoff"
+)
+
+type Options struct {
+	To     string
+	Mode   string // "" = default for the target (spec §4)
+	Cwd    string
+	DryRun bool
+	Budget int
+	Now    time.Time
+}
+
+type Result struct {
+	MigrationID    string              `json:"migration_id"`
+	Source         adapter.SessionInfo `json:"source"`
+	SourceSHA256   string              `json:"source_sha256,omitempty"`
+	TargetSHA256   string              `json:"target_sha256,omitempty"`
+	Target         string              `json:"target"`
+	Mode           string              `json:"mode"`
+	FallbackReason string              `json:"fallback_reason,omitempty"`
+	ID             string              `json:"id,omitempty"`
+	Path           string              `json:"path"`
+	ResumeHint     string              `json:"resume_hint"`
+	Events         int                 `json:"events"`
+	Losses         ir.Losses           `json:"losses"`
+	Manifest       string              `json:"manifest,omitempty"`
+	DryRun         bool                `json:"dry_run,omitempty"`
+}
+
+func DefaultMode(target string) string {
+	if strings.HasPrefix(target, "agy-") {
+		return ModeHandoff
+	}
+	return ModeNative
+}
+
+// Prepare converts a source session into events every target writer accepts.
+// Same-format targets keep native tool calls; other targets get tools as text.
+func Prepare(s *ir.Session, target string) (*ir.Session, error) {
+	out := *s
+	out.Losses = ir.Losses{}
+	out.Losses.Merge(s.Losses)
+	ev := render.CompactionsToText(s.Events, out.Losses)
+	ev = pairing.Repair(ev, out.Losses)
+	if s.SourceTool != target {
+		ev = render.TextifyTools(ev, out.Losses)
+	}
+	out.Events = render.MergeAdjacent(ev)
+	if len(out.Events) == 0 {
+		return nil, fmt.Errorf("%w: session %s:%s has no portable messages", errs.ErrUnsupported, s.SourceTool, s.SourceID)
+	}
+	if err := out.Validate(); err != nil {
+		return nil, err
+	}
+	if err := pairing.Check(out.Events); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func Migrate(reg *registry.Registry, src adapter.Adapter, info adapter.SessionInfo, opt Options) (Result, error) {
+	if opt.Now.IsZero() {
+		opt.Now = time.Now()
+	}
+	dst, err := reg.Get(opt.To)
+	if err != nil {
+		return Result{}, err
+	}
+	res := Result{MigrationID: ids.UUIDv7(opt.Now), Source: info, Target: dst.Name(), DryRun: opt.DryRun}
+	s, err := src.Read(info.Path)
+	if err != nil {
+		return res, fmt.Errorf("read %s: %w", info.Ref(), err)
+	}
+	if s.SourceID != "" {
+		res.Source.ID = s.SourceID // file-path references carry a file name, not the session ID
+	}
+	if raw, err := os.ReadFile(info.Path); err == nil {
+		sum := sha256.Sum256(raw)
+		res.SourceSHA256 = hex.EncodeToString(sum[:])
+	}
+	mode := opt.Mode
+	if mode != "" && mode != ModeNative && mode != ModeHandoff {
+		return res, fmt.Errorf("%w: --mode %q (want native or handoff)", errs.ErrUsage, mode)
+	}
+	explicit := mode != ""
+	if !explicit {
+		mode = DefaultMode(dst.Name())
+	}
+	wopt := adapter.WriteOptions{Cwd: opt.Cwd, DryRun: opt.DryRun, Now: opt.Now}
+	if mode == ModeNative {
+		if perr := dst.Preflight(wopt); perr != nil {
+			if explicit {
+				return res, perr
+			}
+			mode, res.FallbackReason = ModeHandoff, perr.Error()
+		}
+	}
+	res.Mode = mode
+	prepTarget := dst.Name()
+	if mode == ModeHandoff {
+		prepTarget = s.SourceTool // handoff renders tool calls itself
+	}
+	p, err := Prepare(s, prepTarget)
+	if err != nil {
+		return res, err
+	}
+	res.Losses, res.Events = p.Losses, len(p.Events)
+	if mode == ModeNative {
+		wr, err := dst.Write(p, wopt)
+		if err != nil {
+			return res, fmt.Errorf("write %s session: %w", dst.Name(), err)
+		}
+		res.ID, res.Path, res.ResumeHint = wr.ID, wr.Path, wr.ResumeHint
+		if !opt.DryRun {
+			if raw, err := os.ReadFile(wr.Path); err == nil {
+				sum := sha256.Sum256(raw)
+				res.TargetSHA256 = hex.EncodeToString(sum[:])
+			}
+		}
+	} else {
+		path, err := writeHandoff(p, res.MigrationID, opt)
+		if err != nil {
+			return res, err
+		}
+		res.Path = path
+		res.ResumeHint = handoffHint(dst.Name(), firstNonEmpty(opt.Cwd, p.Cwd), path)
+	}
+	if !opt.DryRun {
+		if res.Manifest, err = writeManifest(res); err != nil {
+			return res, fmt.Errorf("migration written to %s but manifest failed: %w", res.Path, err)
+		}
+	}
+	return res, nil
+}
+
+func writeHandoff(p *ir.Session, mid string, opt Options) (string, error) {
+	if opt.DryRun {
+		base, err := fsx.AppDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(base, "handoffs", mid+".md"), nil
+	}
+	dir, err := fsx.PrivateDir("handoffs")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, mid+".md")
+	return path, fsx.PublishNoClobber(path, []byte(handoff.Render(p, opt.Budget)))
+}
+
+func handoffHint(target, cwd, path string) string {
+	prompt := fmt.Sprintf("Read the session handoff at %s, then wait for my next instruction.", path)
+	switch target {
+	case "claude", "codex", "pi":
+		cmd := fmt.Sprintf(`%s "%s"`, target, prompt)
+		if cwd != "" {
+			cmd = fmt.Sprintf(`cd "%s"; %s`, cwd, cmd)
+		}
+		return cmd
+	default:
+		return "Start a new conversation and send: " + prompt
+	}
+}
+
+// writeManifest records a content-free summary of the migration (spec §8).
+func writeManifest(res Result) (string, error) {
+	dir, err := fsx.PrivateDir("manifests")
+	if err != nil {
+		return "", err
+	}
+	res.Source.Title = "" // titles quote user text; manifests stay content-free
+	b, err := json.MarshalIndent(struct {
+		Schema int `json:"schema"`
+		Result
+	}{1, res}, "", "  ")
+	if err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, res.MigrationID+".json")
+	return path, fsx.PublishNoClobber(path, append(b, '\n'))
+}
+
+type Stats struct {
+	Source    adapter.SessionInfo `json:"source"`
+	Title     string              `json:"title"`
+	Cwd       string              `json:"cwd"`
+	Model     string              `json:"model"`
+	CreatedAt time.Time           `json:"created_at"`
+	UpdatedAt time.Time           `json:"updated_at"`
+	Counts    map[string]int      `json:"counts"`
+	Losses    ir.Losses           `json:"losses"`
+}
+
+// Inspect returns structural statistics without message bodies.
+func Inspect(src adapter.Adapter, info adapter.SessionInfo) (Stats, error) {
+	s, err := src.Read(info.Path)
+	if err != nil {
+		return Stats{}, fmt.Errorf("read %s: %w", info.Ref(), err)
+	}
+	st := Stats{Source: info, Title: s.DisplayTitle(), Cwd: s.Cwd, Model: s.Model,
+		CreatedAt: s.CreatedAt, UpdatedAt: s.UpdatedAt, Counts: map[string]int{}, Losses: s.Losses}
+	for _, e := range s.Events {
+		key := string(e.Kind)
+		if e.Kind == ir.KindMessage {
+			key += ":" + string(e.Role)
+		}
+		st.Counts[key]++
+	}
+	return st, nil
+}
+
+// Export renders a session as handoff Markdown ("md") or raw IR JSON ("ir").
+func Export(src adapter.Adapter, info adapter.SessionInfo, format string, budget int) ([]byte, error) {
+	if format != "md" && format != "ir" {
+		return nil, fmt.Errorf("%w: --format %q (want md or ir)", errs.ErrUsage, format)
+	}
+	s, err := src.Read(info.Path)
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", info.Ref(), err)
+	}
+	if format == "ir" {
+		b, err := json.MarshalIndent(s, "", "  ")
+		return append(b, '\n'), err
+	}
+	p, err := Prepare(s, s.SourceTool)
+	if err != nil {
+		return nil, err
+	}
+	return []byte(handoff.Render(p, budget)), nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
