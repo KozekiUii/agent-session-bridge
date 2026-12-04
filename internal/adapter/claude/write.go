@@ -1,10 +1,8 @@
 package claude
 
 import (
-	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter"
@@ -72,7 +70,7 @@ func render(s *ir.Session, id, cwd string, now time.Time) ([]byte, error) {
 		case ir.KindToolCall:
 			rec["type"] = "assistant"
 			rec["message"] = assistantMessage(model, map[string]any{"type": "tool_use", "id": e.ToolCallID,
-				"name": e.ToolName, "input": objectArgs(e.ArgsJSON)}, "tool_use")
+				"name": e.ToolName, "input": jsonl.ObjectArgs(e.ArgsJSON)}, "tool_use")
 		case ir.KindToolResult:
 			rec["type"] = "user"
 			rec["message"] = map[string]any{"role": "user", "content": []any{map[string]any{
@@ -90,14 +88,4 @@ func assistantMessage(model string, block map[string]any, stop string) map[strin
 	return map[string]any{"id": "msg_asb_" + ids.Hex(12), "type": "message", "role": "assistant",
 		"model": model, "content": []any{block}, "stop_reason": stop, "stop_sequence": nil,
 		"usage": map[string]any{"input_tokens": 0, "output_tokens": 0}}
-}
-
-// objectArgs returns args as a JSON object, wrapping non-object values as {"input": ...}.
-func objectArgs(args string) json.RawMessage {
-	t := strings.TrimSpace(args)
-	if strings.HasPrefix(t, "{") && json.Valid([]byte(t)) {
-		return json.RawMessage(t)
-	}
-	b, _ := json.Marshal(map[string]string{"input": args})
-	return b
 }

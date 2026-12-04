@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 type Line struct {
@@ -45,4 +46,14 @@ func Marshal(records []any) ([]byte, error) {
 		}
 	}
 	return buf.Bytes(), nil
+}
+
+// ObjectArgs returns args as a JSON object, wrapping non-object values as {"input": ...}.
+func ObjectArgs(args string) json.RawMessage {
+	t := strings.TrimSpace(args)
+	if strings.HasPrefix(t, "{") && json.Valid([]byte(t)) {
+		return json.RawMessage(t)
+	}
+	b, _ := json.Marshal(map[string]string{"input": args})
+	return b
 }
