@@ -3,11 +3,154 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>asb {{.Version}}</title>
+  <title>asb — 会话迁移工作台</title>
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
-  <div id="app" data-version="{{.Version}}"></div>
+  <div id="app" data-version="{{.Version}}">
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand-mark">asb</span>
+        <span class="brand-title">会话迁移工作台</span>
+        <span class="version-pill">{{.Version}}</span>
+      </div>
+      <div id="doctor-strip" class="doctor-strip" aria-label="端点状态"></div>
+      <div class="topbar-actions">
+        <button id="btn-refresh" type="button" class="btn btn-secondary btn-sm">刷新</button>
+        <button id="btn-shutdown" type="button" class="btn btn-danger-ghost btn-sm">关闭服务</button>
+      </div>
+    </header>
+
+    <main id="main-view" class="main-shell">
+      <div id="warnings-bar" class="warnings-bar hidden" role="status"></div>
+
+      <section class="toolbar card">
+        <div id="tool-tabs" class="tool-tabs" role="tablist" aria-label="来源筛选"></div>
+        <div class="filter-controls">
+          <select id="cwd-select" class="input select-cwd" aria-label="工作目录筛选">
+            <option value="">全部目录</option>
+          </select>
+          <div class="search-wrap">
+            <input id="search-input" type="search" class="input search-input" placeholder="搜索标题、目录或 ID..." autocomplete="off">
+          </div>
+          <label class="checkbox-inline">
+            <input id="chk-empty" type="checkbox">
+            <span>显示空会话</span>
+          </label>
+          <div id="selection-badge" class="selection-badge hidden">
+            <span id="selection-count">已选 0 条</span>
+            <button id="btn-clear-sel-top" type="button" class="link-btn">清空</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="table-card card">
+        <div class="table-scroll">
+          <table class="session-table">
+            <thead>
+              <tr>
+                <th class="col-check"><input id="chk-all" type="checkbox" aria-label="全选当前列表"></th>
+                <th class="col-tool">端点</th>
+                <th class="col-title">标题</th>
+                <th class="col-cwd">工作目录</th>
+                <th class="col-time">更新时间</th>
+                <th class="col-id">ID</th>
+                <th class="col-act">操作</th>
+              </tr>
+            </thead>
+            <tbody id="session-tbody"></tbody>
+          </table>
+        </div>
+        <div id="empty-state" class="empty-state hidden"></div>
+      </section>
+    </main>
+
+    <section id="unlock-view" class="center-view hidden">
+      <div class="card center-card">
+        <h2 class="center-title">需要访问令牌</h2>
+        <p class="center-desc">请使用终端打印的完整本地链接打开此页面，或在下方粘贴本次启动的 64 位随机 Token：</p>
+        <input id="unlock-input" type="password" class="input" placeholder="粘贴 64 位十六进制 Token" autocomplete="off">
+        <p id="unlock-error" class="error-text hidden"></p>
+        <button id="btn-unlock" type="button" class="btn btn-primary">解锁工作台</button>
+      </div>
+    </section>
+
+    <section id="closed-view" class="center-view hidden">
+      <div class="card center-card">
+        <h2 class="center-title">本地服务已安全关闭</h2>
+        <p class="center-desc">asb 后台进程已退出，你可以直接关闭此浏览器标签页。</p>
+      </div>
+    </section>
+
+    <aside id="action-bar" class="action-bar hidden" aria-label="批量迁移操作栏">
+      <div class="action-bar-inner">
+        <div class="action-summary">
+          <strong id="bar-count">已选 0 条会话</strong>
+          <button id="btn-clear-sel" type="button" class="link-btn">清空勾选</button>
+        </div>
+        <div class="action-controls">
+          <label class="field-inline">
+            <span>迁移至</span>
+            <select id="target-select" class="input"></select>
+          </label>
+          <label class="field-inline">
+            <span>模式</span>
+            <select id="mode-select" class="input">
+              <option value="">默认</option>
+              <option value="native">native（原生）</option>
+              <option value="handoff">handoff（交接文档）</option>
+            </select>
+          </label>
+          <button id="btn-advanced" type="button" class="btn btn-secondary btn-sm">高级选项</button>
+        </div>
+        <div class="action-buttons">
+          <button id="btn-dryrun" type="button" class="btn btn-secondary">演练预览</button>
+          <button id="btn-migrate" type="button" class="btn btn-primary">开始迁移</button>
+        </div>
+      </div>
+      <div id="action-notices" class="action-notices hidden"></div>
+      <div id="advanced-panel" class="advanced-panel hidden">
+        <label class="field-inline">
+          <span>目标目录覆盖 (--cwd)</span>
+          <input id="opt-cwd" type="text" class="input input-wide" placeholder="留空则沿用源会话目录">
+        </label>
+        <label class="field-inline">
+          <span>Handoff 预算 (字符)</span>
+          <input id="opt-budget" type="number" class="input input-num" min="0" step="1000" placeholder="60000">
+        </label>
+      </div>
+    </aside>
+
+    <div id="drawer-backdrop" class="backdrop hidden"></div>
+    <aside id="inspect-drawer" class="drawer hidden" aria-label="会话详情">
+      <div class="drawer-header">
+        <div class="drawer-heading">
+          <span id="drawer-tool" class="tool-badge"></span>
+          <h2 id="drawer-title" class="drawer-title">会话详情</h2>
+        </div>
+        <button id="btn-close-drawer" type="button" class="btn btn-secondary btn-sm">关闭</button>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+      <div class="drawer-footer">
+        <button id="btn-drawer-toggle-sel" type="button" class="btn btn-secondary">勾选此会话</button>
+        <button id="btn-drawer-export" type="button" class="btn btn-primary">导出 Markdown (.md)</button>
+      </div>
+    </aside>
+
+    <div id="modal-backdrop" class="backdrop hidden"></div>
+    <section id="result-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="迁移结果">
+      <div class="modal-header">
+        <div>
+          <h2 id="modal-title" class="modal-title">迁移结果</h2>
+          <div id="modal-summary" class="modal-summary"></div>
+        </div>
+        <button id="btn-close-modal" type="button" class="btn btn-secondary btn-sm">关闭</button>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </section>
+
+    <div id="toast" class="toast hidden" role="status"></div>
+  </div>
   <script src="/assets/app.js"></script>
 </body>
 </html>
