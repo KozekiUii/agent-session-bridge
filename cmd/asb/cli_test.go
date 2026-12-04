@@ -154,8 +154,10 @@ func TestDoctorShowsFiveEndpoints(t *testing.T) {
 }
 
 func TestMigrateAntigravityNativeExperimentalFlag(t *testing.T) {
-	restore := agy.SetRunningCheck(func(func(string) bool) (bool, error) { return false, nil })
-	defer restore()
+	restoreRun := agy.SetRunningCheck(func(func(string) bool) (bool, error) { return false, nil })
+	defer restoreRun()
+	restoreVer := agy.SetVersionCheck(func(string, ...string) string { return "9.9.9-unverified" })
+	defer restoreVer()
 
 	h := homeArgs(t, `D:\work\calc`)
 	var cliHome string
@@ -208,5 +210,15 @@ func TestMigrateAntigravityNativeExperimentalFlag(t *testing.T) {
 	var res map[string]any
 	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res["mode"] != "native" || res["id"] == "" {
 		t.Fatalf("result = %s (%v)", out.String(), err)
+	}
+
+	// Verified version 1.5.23 succeeds with --mode native without --experimental.
+	restoreVer2 := agy.SetVersionCheck(func(string, ...string) string { return "1.5.23" })
+	defer restoreVer2()
+	out.Reset()
+	errOut.Reset()
+	argsVer := append([]string{"migrate", "claude:1111", "--to", "agy-cli", "--mode", "native", "--json"}, h...)
+	if code := run(argsVer, &out, &errOut); code != 0 {
+		t.Fatalf("verified 1.5.23 without --experimental: code=%d err=%s", code, errOut.String())
 	}
 }

@@ -44,12 +44,19 @@ func FileURIToPath(uri string) string {
 	return p
 }
 
-// PathToFileURI converts a local Windows, UNC, or POSIX path into a file:// URI
-// suitable for Antigravity trajectory_metadata_blob and conversation_summaries.
+// PathToFileURI converts an absolute local Windows, UNC, or POSIX path into a
+// file:// URI suitable for Antigravity trajectory_metadata_blob and
+// conversation_summaries. Relative or malformed paths return "".
 func PathToFileURI(localPath string) string {
 	p := strings.TrimSpace(localPath)
 	if p == "" {
 		return ""
+	}
+	// Normalize Windows extended-length prefixes (\\?\UNC\... and \\?\C:\...).
+	if len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`) {
+		p = `\\` + p[8:]
+	} else if strings.HasPrefix(p, `\\?\`) {
+		p = p[4:]
 	}
 	if strings.HasPrefix(p, `\\`) {
 		rest := strings.ReplaceAll(p[2:], `\`, "/")
@@ -62,20 +69,26 @@ func PathToFileURI(localPath string) string {
 		return u.String()
 	}
 	if len(p) >= 2 && isASCIIAlpha(p[0]) && p[1] == ':' {
+		// Reject drive-relative paths like "C:work\calc".
+		if len(p) > 2 && p[2] != '\\' && p[2] != '/' {
+			return ""
+		}
 		slash := strings.ReplaceAll(p, `\`, "/")
-		if len(slash) == 2 {
-			slash += "/"
-		} else if len(slash) > 3 {
-			slash = strings.TrimRight(slash, "/")
+		rest := strings.TrimRight(slash[2:], "/")
+		if rest == "" {
+			slash = slash[:2] + "/"
+		} else {
+			slash = slash[:2] + rest
 		}
 		u := url.URL{Scheme: "file", Path: "/" + slash}
 		return u.String()
 	}
 	if strings.HasPrefix(p, "/") {
-		if len(p) > 1 {
-			p = strings.TrimRight(p, "/")
+		trimmed := strings.TrimRight(p, "/")
+		if trimmed == "" {
+			trimmed = "/"
 		}
-		u := url.URL{Scheme: "file", Path: p}
+		u := url.URL{Scheme: "file", Path: trimmed}
 		return u.String()
 	}
 	return ""

@@ -174,4 +174,8 @@ func TestAppendSummaryProtoEntryPreservesUnknownFields(t *testing.T) {
 	if _, err := AppendSummaryProtoEntry([]byte{0x00, 0x01}, "c3", newSummary); !errors.Is(err, errs.ErrUnsupported) {
 		t.Fatalf("corrupt err = %v, want ErrUnsupported", err)
 	}
+	// Wrong wire type on field 1 must return ErrUnsupported.
+	if _, err := AppendSummaryProtoEntry(pbwire.AppendVarint(nil, 1, 99), "c4", newSummary); !errors.Is(err, errs.ErrUnsupported) {
+		t.Fatalf("wrong wire type on f1 err = %v, want ErrUnsupported", err)
+	}
 }

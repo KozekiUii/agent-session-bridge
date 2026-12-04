@@ -78,16 +78,22 @@ func TestPreflightGates(t *testing.T) {
 		t.Fatalf("missing home err = %v, want ErrNotFound", err)
 	}
 
-	// 2. Missing conversation_summaries.db -> ErrUnsupported.
+	// 2. Running process check must fire BEFORE snapshotting conversation_summaries.db.
 	home := t.TempDir()
 	a := NewCLI(home)
-	a.runningFn = func() (bool, error) { return false, nil }
+	a.runningFn = func() (bool, error) { return true, nil }
 	a.versionFn = func() string { return "1.5.23" }
+	if err := a.Preflight(adapter.WriteOptions{Experimental: true}); !errors.Is(err, errs.ErrTargetRunning) {
+		t.Fatalf("running process without summaries db err = %v, want ErrTargetRunning", err)
+	}
+
+	// 3. Missing conversation_summaries.db (when not running) -> ErrUnsupported.
+	a.runningFn = func() (bool, error) { return false, nil }
 	if err := a.Preflight(adapter.WriteOptions{Experimental: true}); !errors.Is(err, errs.ErrUnsupported) {
 		t.Fatalf("missing summaries db err = %v, want ErrUnsupported", err)
 	}
 
-	// 3. Schema mismatch (old minimal 6-col table) -> ErrUnsupported.
+	// 4. Schema mismatch (old minimal 6-col table) -> ErrUnsupported.
 	createSummariesDB(t, home, nil)
 	if err := a.Preflight(adapter.WriteOptions{Experimental: true}); !errors.Is(err, errs.ErrUnsupported) {
 		t.Fatalf("incomplete summaries schema err = %v, want ErrUnsupported", err)
@@ -97,24 +103,51 @@ func TestPreflightGates(t *testing.T) {
 	if err := os.Remove(filepath.Join(home, "conversation_summaries.db")); err != nil {
 		t.Fatal(err)
 	}
-	createFullSummariesDB(t, home)
+	sdb := createFullSummariesDB(t, home)
 
-	// 4. Target process running -> ErrTargetRunning (exit code 5).
-	a.runningFn = func() (bool, error) { return true, nil }
-	if err := a.Preflight(adapter.WriteOptions{Experimental: true}); !errors.Is(err, errs.ErrTargetRunning) {
-		t.Fatalf("running process err = %v, want ErrTargetRunning", err)
+	// 5. Verified agy-cli 1.5.23 passes without --experimental.
+	if err := a.Preflight(adapter.WriteOptions{}); err != nil {
+		t.Fatalf("verified 1.5.23 preflight failed: %v", err)
 	}
 
-	// 5. Unverified version without --experimental -> ErrUnsupported (exit code 4).
-	a.runningFn = func() (bool, error) { return false, nil }
+	// 6. Unverified version without --experimental -> ErrUnsupported (exit code 4).
 	a.versionFn = func() string { return "9.9.9-unverified" }
 	if err := a.Preflight(adapter.WriteOptions{}); !errors.Is(err, errs.ErrUnsupported) {
 		t.Fatalf("unverified version without experimental err = %v, want ErrUnsupported", err)
 	}
 
-	// 6. With --experimental -> nil!
+	// 7. With --experimental -> nil!
 	if err := a.Preflight(adapter.WriteOptions{Experimental: true}); err != nil {
 		t.Fatalf("preflight with --experimental failed: %v", err)
+	}
+
+	// 8. Unknown NOT NULL column without DEFAULT -> ErrUnsupported during Preflight.
+	db, err := sql.Open("sqlite", sdb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`DROP TABLE conversation_summaries; CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		title TEXT NOT NULL DEFAULT "",
+		preview TEXT NOT NULL DEFAULT "",
+		step_count INTEGER NOT NULL DEFAULT 0,
+		last_modified_time DATETIME NOT NULL,
+		workspace_uris TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT "",
+		source TEXT NOT NULL DEFAULT "",
+		project_id TEXT NOT NULL DEFAULT "",
+		last_user_input_time DATETIME NOT NULL,
+		last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
+		app_data_dir TEXT NOT NULL DEFAULT "",
+		raw_summary BLOB,
+		brand_new_required_col TEXT NOT NULL
+	);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Preflight(adapter.WriteOptions{Experimental: true}); !errors.Is(err, errs.ErrUnsupported) {
+		t.Fatalf("extra NOT NULL without DEFAULT err = %v, want ErrUnsupported", err)
 	}
 }
 
@@ -167,6 +200,9 @@ func TestWriteNativeRoundTripDesktopAndCLI(t *testing.T) {
 	res, err := desk.Write(samplePortableSession(NameDesktop), adapter.WriteOptions{Experimental: true, Now: now})
 	if err != nil {
 		t.Fatalf("desktop Write: %v", err)
+	}
+	if strings.Contains(res.ResumeHint, "Native write test") || strings.Contains(res.ResumeHint, "Fix the failing test") {
+		t.Fatalf("desktop ResumeHint must not quote user text: %q", res.ResumeHint)
 	}
 	back, err := desk.Read(res.Path)
 	if err != nil {
@@ -303,5 +339,12 @@ func TestWriteSkipsProtoUpdateWhenConcurrentlyModified(t *testing.T) {
 	}
 	if _, err := cli.Read(res.Path); err != nil {
 		t.Fatalf("written conversation DB must remain readable: %v", err)
+	}
+	// Ensure no staged .asb-*.tmp file leaked in home when cache update was skipped.
+	ents, _ := os.ReadDir(home)
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".asb-") {
+			t.Fatalf("leaked temp file in home: %s", e.Name())
+		}
 	}
 }

@@ -44,7 +44,10 @@ var (
 	}
 )
 
-var processRunning = proc.Running
+var (
+	processRunning = proc.Running
+	versionProbe   = proc.Version
+)
 
 // SetRunningCheck overrides the process detection function used by Antigravity
 // adapters (intended for deterministic cross-package tests) and returns a
@@ -53,6 +56,14 @@ func SetRunningCheck(fn func(func(string) bool) (bool, error)) func() {
 	prev := processRunning
 	processRunning = fn
 	return func() { processRunning = prev }
+}
+
+// SetVersionCheck overrides CLI version probing (intended for deterministic
+// cross-package tests) and returns a restore callback.
+func SetVersionCheck(fn func(string, ...string) string) func() {
+	prev := versionProbe
+	versionProbe = fn
+	return func() { versionProbe = prev }
 }
 
 type Adapter struct {
@@ -103,7 +114,7 @@ func (a *Adapter) detectVersion() string {
 	if a.variant.VersionCmd == "" {
 		return ""
 	}
-	return proc.Version(a.variant.VersionCmd)
+	return versionProbe(a.variant.VersionCmd)
 }
 
 func (a *Adapter) Detect() adapter.Installation {

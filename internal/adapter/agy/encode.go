@@ -233,8 +233,14 @@ func AppendSummaryProtoEntry(existing []byte, convID string, rawSummary []byte) 
 		if err != nil {
 			return nil, fmt.Errorf("decode summary proto cache: %w", err)
 		}
-		for _, entRaw := range pbwire.AllBytes(fields, 1) {
-			ef, err := pbwire.Decode(entRaw)
+		for _, f := range fields {
+			if f.Num != 1 {
+				continue
+			}
+			if f.Type != pbwire.WireBytes {
+				return nil, fmt.Errorf("%w: summary proto cache field 1 has wire type %d (want bytes)", errs.ErrUnsupported, f.Type)
+			}
+			ef, err := pbwire.Decode(f.Bytes)
 			if err != nil {
 				return nil, fmt.Errorf("decode summary proto cache entry: %w", err)
 			}

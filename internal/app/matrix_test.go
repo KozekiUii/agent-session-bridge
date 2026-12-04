@@ -34,8 +34,10 @@ func countKind(s *ir.Session, k ir.Kind) int {
 }
 
 func TestRouteMatrix(t *testing.T) {
-	restore := agy.SetRunningCheck(func(func(string) bool) (bool, error) { return false, nil })
-	defer restore()
+	restoreRun := agy.SetRunningCheck(func(func(string) bool) (bool, error) { return false, nil })
+	defer restoreRun()
+	restoreVer := agy.SetVersionCheck(func(string, ...string) string { return "9.9.9-unverified" })
+	defer restoreVer()
 	for _, from := range registry.Names {
 		for _, to := range registry.Names {
 			t.Run(from+"->"+to, func(t *testing.T) {

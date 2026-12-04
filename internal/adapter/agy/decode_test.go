@@ -54,8 +54,12 @@ func TestPathToFileURIRoundTrip(t *testing.T) {
 		{`d:\Workspace\AGY\会话迁移项目`, `file:///d:/Workspace/AGY/%E4%BC%9A%E8%AF%9D%E8%BF%81%E7%A7%BB%E9%A1%B9%E7%9B%AE`, `d:\Workspace\AGY\会话迁移项目`},
 		{`C:\my project\foo #1`, `file:///C:/my%20project/foo%20%231`, `C:\my project\foo #1`},
 		{`C:\`, `file:///C:/`, `C:\`},
+		{`C:\\`, `file:///C:/`, `C:\`},
+		{`\\?\D:\work\calc`, `file:///D:/work/calc`, `D:\work\calc`},
+		{`\\?\UNC\fileserver\share\repo`, `file://fileserver/share/repo`, `\\fileserver\share\repo`},
 		{`\\fileserver\share\repo`, `file://fileserver/share/repo`, `\\fileserver\share\repo`},
 		{`/home/u/proj`, `file:///home/u/proj`, `/home/u/proj`},
+		{`///`, `file:///`, `/`},
 	}
 	for _, c := range cases {
 		uri := PathToFileURI(c.in)
@@ -66,8 +70,10 @@ func TestPathToFileURIRoundTrip(t *testing.T) {
 			t.Errorf("round-trip FileURIToPath(%q) = %q, want %q", uri, back, c.wantOut)
 		}
 	}
-	if PathToFileURI("") != "" {
-		t.Fatal("empty path should return empty URI")
+	for _, bad := range []string{"", "relative/path", `C:work\calc`, `\\`} {
+		if got := PathToFileURI(bad); got != "" {
+			t.Errorf("PathToFileURI(%q) = %q, want empty", bad, got)
+		}
 	}
 }
 

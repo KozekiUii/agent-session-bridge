@@ -182,6 +182,7 @@ func TestDesktopAndCLIListReadAndPreflight(t *testing.T) {
 	})
 
 	desk := NewDesktop(deskHome)
+	desk.runningFn = func() (bool, error) { return false, nil }
 	if desk.Name() != NameDesktop {
 		t.Fatalf("name = %q", desk.Name())
 	}

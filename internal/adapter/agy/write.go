@@ -30,9 +30,29 @@ const (
 )
 
 // verifiedVersions maps endpoint -> verified version strings that may be written
-// natively without --experimental (spec §5.4). Initially empty until live-client
-// verification confirms a specific build.
-var verifiedVersions = map[string]map[string]bool{}
+// natively without --experimental (spec §5.4). agy-cli 1.5.23 was validated on
+// Windows against cold discovery (agy conversations list) and full loopback
+// provider replay (messages + linked tool calls + DB append). agy-desktop
+// remains unverified until validated against a closed/reopened desktop client.
+var verifiedVersions = map[string]map[string]bool{
+	NameCLI: {"1.5.23": true},
+}
+
+var insertedSummaryColumns = map[string]bool{
+	"conversation_id":            true,
+	"title":                      true,
+	"preview":                    true,
+	"step_count":                 true,
+	"last_modified_time":         true,
+	"workspace_uris":             true,
+	"status":                     true,
+	"source":                     true,
+	"project_id":                 true,
+	"last_user_input_time":       true,
+	"last_user_input_step_index": true,
+	"app_data_dir":               true,
+	"raw_summary":                true,
+}
 
 var requiredSummaryWriteTables = map[string][]string{
 	"conversation_summaries": {
@@ -69,28 +89,16 @@ func (a *Adapter) summaryProtoPath() string {
 	return filepath.Join(a.home, a.variant.SummaryProto)
 }
 
-// Preflight enforces the three spec §5.4 safety gates before any native write:
-// 1. Target home exists and conversation_summaries.db matches expected write schema.
-// 2. Target application process is not running (exit code 5 if running).
-// 3. Target version is in verifiedVersions or opt.Experimental is true (exit code 4 otherwise).
+// Preflight enforces the spec §5.4 safety gates before any native write:
+//  1. Target home exists.
+//  2. Target application process is not running (exit code 5 if running).
+//  3. conversation_summaries.db matches expected write schema (and has no unknown
+//     NOT NULL columns lacking a DEFAULT).
+//  4. Target version is in verifiedVersions or opt.Experimental is true (exit code 4 otherwise).
 func (a *Adapter) Preflight(opt adapter.WriteOptions) error {
 	if !adapter.DirExists(a.home) {
 		return fmt.Errorf("%w: %s home %s does not exist (use --home %s=<dir>)",
 			errs.ErrNotFound, a.variant.Name, a.home, a.variant.Name)
-	}
-	sdbPath := a.summariesPath()
-	db, cleanup, err := sqlitex.SnapshotReadOnly(sdbPath)
-	if err != nil {
-		if errors.Is(err, errs.ErrNotFound) {
-			return fmt.Errorf("%w: %s missing %s; run %s once first or use --mode handoff",
-				errs.ErrUnsupported, a.variant.Name, sdbPath, a.variant.Name)
-		}
-		return err
-	}
-	schemaErr := sqlitex.CheckTables(db, sdbPath, requiredSummaryWriteTables)
-	cleanup()
-	if schemaErr != nil {
-		return schemaErr
 	}
 
 	running, rerr := a.isRunning()
@@ -102,12 +110,51 @@ func (a *Adapter) Preflight(opt adapter.WriteOptions) error {
 			errs.ErrTargetRunning, a.variant.Name)
 	}
 
+	sdbPath := a.summariesPath()
+	db, cleanup, err := sqlitex.SnapshotReadOnly(sdbPath)
+	if err != nil {
+		if errors.Is(err, errs.ErrNotFound) {
+			return fmt.Errorf("%w: %s missing %s; run %s once first or use --mode handoff",
+				errs.ErrUnsupported, a.variant.Name, sdbPath, a.variant.Name)
+		}
+		return err
+	}
+	schemaErr := sqlitex.CheckTables(db, sdbPath, requiredSummaryWriteTables)
+	if schemaErr == nil {
+		schemaErr = checkSummaryWritableColumns(db, sdbPath)
+	}
+	cleanup()
+	if schemaErr != nil {
+		return schemaErr
+	}
+
 	ver := strings.TrimSpace(a.detectVersion())
 	if !opt.Experimental && !verifiedVersions[a.variant.Name][ver] {
 		return fmt.Errorf("%w: native write for %s (version %q) requires --experimental; pass --mode native --experimental or omit --mode to use handoff",
 			errs.ErrUnsupported, a.variant.Name, ver)
 	}
 	return nil
+}
+
+func checkSummaryWritableColumns(db *sql.DB, path string) error {
+	rows, err := db.Query(`PRAGMA table_info("conversation_summaries")`)
+	if err != nil {
+		return fmt.Errorf("inspect conversation_summaries columns in %s: %w", path, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var cid, notNull, pk int
+		var colName, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk); err != nil {
+			return fmt.Errorf("scan conversation_summaries columns in %s: %w", path, err)
+		}
+		if notNull == 1 && !dflt.Valid && pk == 0 && !insertedSummaryColumns[colName] {
+			return fmt.Errorf("%w: %s conversation_summaries has unknown required NOT NULL column %q without DEFAULT",
+				errs.ErrUnsupported, path, colName)
+		}
+	}
+	return rows.Err()
 }
 
 // Write creates a new Antigravity conversation DB, validates it by round-trip
@@ -165,7 +212,10 @@ func (a *Adapter) Write(s *ir.Session, opt adapter.WriteOptions) (adapter.WriteR
 
 	// Step 2: Insert conversation_summaries row inside BEGIN IMMEDIATE.
 	if err := insertSummaryRow(a.summariesPath(), a.variant, enc, sourceStr); err != nil {
-		_ = os.Remove(dstDB)
+		if rmErr := removeIfExists(dstDB); rmErr != nil {
+			return adapter.WriteResult{}, fmt.Errorf("%s: register summary failed (%w); rollback removing %s also failed: %v",
+				a.variant.Name, err, dstDB, rmErr)
+		}
 		return adapter.WriteResult{}, fmt.Errorf("%s: register summary failed (conversation DB rolled back): %w", a.variant.Name, err)
 	}
 
@@ -175,8 +225,11 @@ func (a *Adapter) Write(s *ir.Session, opt adapter.WriteOptions) (adapter.WriteR
 	if st, err := os.Stat(protoPath); err == nil && !st.IsDir() {
 		updated, skippedNote, perr := a.updateSummaryProto(protoPath, convID, enc.RawSummary)
 		if perr != nil {
-			_ = deleteSummaryRow(a.summariesPath(), convID)
-			_ = os.Remove(dstDB)
+			rbErr := errors.Join(deleteSummaryRow(a.summariesPath(), convID), removeIfExists(dstDB))
+			if rbErr != nil {
+				return adapter.WriteResult{}, fmt.Errorf("%s: update summary cache failed (%w); rollback also failed: %v",
+					a.variant.Name, perr, rbErr)
+			}
 			return adapter.WriteResult{}, fmt.Errorf("%s: update summary cache failed (rolled back summary and DB): %w", a.variant.Name, perr)
 		}
 		if updated {
@@ -189,11 +242,19 @@ func (a *Adapter) Write(s *ir.Session, opt adapter.WriteOptions) (adapter.WriteR
 	return res, nil
 }
 
-func (a *Adapter) resumeHint(cwd, convID, title string) string {
+func removeIfExists(path string) error {
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+func (a *Adapter) resumeHint(cwd, convID, _ string) string {
 	if a.variant.Name == NameCLI {
 		return fmt.Sprintf(`cd "%s"; agy --conversation %s`, cwd, convID)
 	}
-	return fmt.Sprintf(`Open Antigravity Desktop and select "%s" (%s)`, ir.FirstLine(title, 50), convID)
+	// Keep ResumeHint free of user prompt text so content-free manifests never quote user text (spec §8).
+	return fmt.Sprintf(`Open Antigravity Desktop and select conversation %s`, convID)
 }
 
 func (a *Adapter) buildAndValidateConvDB(enc *EncodedTrajectory, expectedEvents int) ([]byte, error) {
@@ -208,7 +269,7 @@ func (a *Adapter) buildAndValidateConvDB(enc *EncodedTrajectory, expectedEvents 
 		_ = os.Remove(tmpDB + "-shm")
 	}()
 
-	uri, err := sqliteRWURI(tmpDB)
+	uri, err := sqliteURI(tmpDB, "mode=rwc&_pragma=busy_timeout(3000)")
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +364,7 @@ func (a *Adapter) inferSummaryDefaults(targetCwd string) (sourceStr, projectID s
 	}
 	defer cleanup()
 
-	rows, err := db.Query(`SELECT conversation_id, source, project_id, workspace_uris FROM conversation_summaries`)
+	rows, err := db.Query(`SELECT conversation_id, COALESCE(source, ''), COALESCE(project_id, ''), COALESCE(workspace_uris, '') FROM conversation_summaries`)
 	if err != nil {
 		return sourceStr, projectID
 	}
@@ -362,7 +423,7 @@ func mostFrequent(counts map[string]int) string {
 }
 
 func insertSummaryRow(dbPath string, v Variant, enc *EncodedTrajectory, sourceStr string) error {
-	uri, err := sqliteRWURI(dbPath)
+	uri, err := sqliteURI(dbPath, "mode=rw&_pragma=busy_timeout(3000)")
 	if err != nil {
 		return err
 	}
@@ -419,7 +480,7 @@ func insertSummaryRow(dbPath string, v Variant, enc *EncodedTrajectory, sourceSt
 }
 
 func deleteSummaryRow(dbPath, convID string) error {
-	uri, err := sqliteRWURI(dbPath)
+	uri, err := sqliteURI(dbPath, "mode=rw&_pragma=busy_timeout(3000)")
 	if err != nil {
 		return err
 	}
@@ -463,6 +524,27 @@ func (a *Adapter) updateSummaryProto(protoPath, convID string, rawSummary []byte
 		return false, "", err
 	}
 
+	// Stage, write, fsync, and close the replacement temp file BEFORE the second
+	// hash check so only os.Rename runs after verifying the target has not changed.
+	dir := filepath.Dir(protoPath)
+	tmp, err := os.CreateTemp(dir, ".asb-*.tmp")
+	if err != nil {
+		return false, "", fmt.Errorf("create temp summary cache in %s: %w", dir, err)
+	}
+	tmpName := tmp.Name()
+	renamed := false
+	defer func() {
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	_, werr := tmp.Write(after)
+	serr := tmp.Sync()
+	cerr := tmp.Close()
+	if err := errors.Join(werr, serr, cerr); err != nil {
+		return false, "", fmt.Errorf("write temp summary cache %s: %w", tmpName, err)
+	}
+
 	if a.beforeProtoSwapFn != nil {
 		a.beforeProtoSwapFn(protoPath)
 	}
@@ -475,13 +557,14 @@ func (a *Adapter) updateSummaryProto(protoPath, convID string, rawSummary []byte
 		return false, "restart " + a.variant.Name + " to refresh list; summary cache changed concurrently", nil
 	}
 
-	if err := fsx.ReplaceFile(protoPath, after); err != nil {
-		return false, "", err
+	if err := os.Rename(tmpName, protoPath); err != nil {
+		return false, "", fmt.Errorf("replace %s: %w", protoPath, err)
 	}
+	renamed = true
 	return true, "", nil
 }
 
-func sqliteRWURI(path string) (string, error) {
+func sqliteURI(path, query string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return "", err
@@ -490,6 +573,6 @@ func sqliteRWURI(path string) (string, error) {
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
-	u := url.URL{Scheme: "file", Path: p, RawQuery: "_pragma=busy_timeout(3000)"}
+	u := url.URL{Scheme: "file", Path: p, RawQuery: query}
 	return u.String(), nil
 }
