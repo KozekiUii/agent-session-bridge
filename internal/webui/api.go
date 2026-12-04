@@ -341,6 +341,11 @@ func decodeStrictJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			writeAPIError(w, http.StatusRequestEntityTooLarge, "payload_too_large", "request body exceeds 1 MiB limit")
+			return false
+		}
 		writeAPIError(w, http.StatusBadRequest, "usage", "unexpected trailing data after JSON object")
 		return false
 	}

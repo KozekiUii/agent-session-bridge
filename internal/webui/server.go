@@ -183,6 +183,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 // TriggerShutdown signals Serve to stop gracefully (idempotent).
 func (s *Server) TriggerShutdown() {
 	s.shutdownOnce.Do(func() {
+		s.shutdownCancel()
 		close(s.shutdownCh)
 	})
 }
@@ -359,17 +360,17 @@ func validateLaunchURL(raw string) error {
 	if u.Scheme != "http" || u.User != nil || u.Opaque != "" || u.Path != "/" || u.Fragment != "" {
 		return fmt.Errorf("%w: unexpected launch URL structure", errs.ErrUsage)
 	}
-	h, _, ok := canonicalHostPort(u.Host, "")
+	h, p, ok := canonicalHostPort(u.Host, "")
 	if !ok || (h != "127.0.0.1" && h != "::1") {
 		return fmt.Errorf("%w: launch URL must target explicit loopback host:port", errs.ErrUsage)
 	}
-	q := u.Query()
-	if len(q) != 1 {
-		return fmt.Errorf("%w: launch URL must contain only token query parameter", errs.ErrUsage)
-	}
-	toks := q["token"]
-	if len(toks) != 1 || !isLowerHex64(toks[0]) {
+	tok, ok := strings.CutPrefix(u.RawQuery, "token=")
+	if !ok || !isLowerHex64(tok) {
 		return fmt.Errorf("%w: invalid token in launch URL", errs.ErrUsage)
+	}
+	canonical := fmt.Sprintf("http://%s/?token=%s", net.JoinHostPort(h, p), tok)
+	if raw != canonical {
+		return fmt.Errorf("%w: non-canonical launch URL", errs.ErrUsage)
 	}
 	return nil
 }

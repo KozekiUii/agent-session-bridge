@@ -282,6 +282,14 @@ func TestSecurityMiddleware(t *testing.T) {
 		t.Fatalf("unknown JSON field status = %d, want 400", resp.StatusCode)
 	}
 
+	// 8b. >1 MiB trailing whitespace after valid JSON -> 413 payload_too_large.
+	oversized := `{"tool":"claude","id":"11111111-1111-4111-8111-111111111111"}` + strings.Repeat(" ", (1<<20)+64)
+	resp = apiReq(t, ts, srv, "POST", "/api/inspect", oversized)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("oversized trailing body status = %d, want 413", resp.StatusCode)
+	}
+
 	// 9. Path traversal / prefix match rejected in inspect.
 	for _, badID := range []string{"", "../secret", `a\b`, "1111", "abc\x00def"} {
 		resp = apiReq(t, ts, srv, "POST", "/api/inspect", map[string]string{"tool": "claude", "id": badID})
@@ -474,6 +482,31 @@ func TestStaticAssetsOfflineAndNoInnerHTML(t *testing.T) {
 		}
 		if strings.HasSuffix(name, ".js") && strings.Contains(txt, "innerHTML") {
 			t.Errorf("%s must not use innerHTML", name)
+		}
+	}
+}
+
+func TestValidateLaunchURLRejectsSmuggling(t *testing.T) {
+	tok := strings.Repeat("a", 64)
+	for _, good := range []string{
+		"http://127.0.0.1:8080/?token=" + tok,
+		"http://[::1]:9090/?token=" + tok,
+	} {
+		if err := validateLaunchURL(good); err != nil {
+			t.Errorf("valid URL %q rejected: %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"http://127.0.0.1:8080/?token=" + tok + "&;payload",
+		"http://127.0.0.1:8080/?token=" + tok + "&%ZZ",
+		"http://127.0.0.1:8080/?token=" + tok + "#",
+		"http://127.0.0.1:8080/?%74oken=" + tok,
+		"http://127.0.0.1:8080/?token=" + tok + "&extra=1",
+		"http://127.0.0.1:@evil.com/?token=" + tok,
+		"http://localhost:8080/?token=" + tok,
+	} {
+		if err := validateLaunchURL(bad); !errors.Is(err, errs.ErrUsage) {
+			t.Errorf("smuggled URL %q err = %v, want ErrUsage", bad, err)
 		}
 	}
 }

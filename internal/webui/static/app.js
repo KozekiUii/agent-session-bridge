@@ -20,6 +20,8 @@
     experimentalChecked: false,
     migrating: false,
     lastRunHadSuccess: false,
+    sessionsReqSeq: 0,
+    sessionsAbort: null,
   };
 
   function $(id) { return document.getElementById(id); }
@@ -97,6 +99,7 @@
       method: (opts && opts.method) || "GET",
       headers: headers,
       body: opts && opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
+      signal: opts && opts.signal ? opts.signal : undefined,
       credentials: "omit",
     });
     if (resp.status === 403) {
@@ -107,9 +110,13 @@
   }
 
   function showUnlock(errMsg) {
+    closeDrawer();
+    closeModal(false);
     $("main-view").classList.add("hidden");
     $("action-bar").classList.add("hidden");
     $("closed-view").classList.add("hidden");
+    $("btn-refresh").disabled = true;
+    $("btn-shutdown").disabled = true;
     $("unlock-view").classList.remove("hidden");
     const errEl = $("unlock-error");
     if (errMsg) {
@@ -124,6 +131,8 @@
     $("unlock-view").classList.add("hidden");
     $("closed-view").classList.add("hidden");
     $("main-view").classList.remove("hidden");
+    $("btn-refresh").disabled = false;
+    $("btn-shutdown").disabled = false;
     renderActionBar();
   }
 
@@ -135,6 +144,9 @@
     closeModal(false);
     $("btn-refresh").disabled = true;
     $("btn-shutdown").disabled = true;
+    for (const btn of $("doctor-strip").querySelectorAll("button")) {
+      btn.disabled = true;
+    }
     $("closed-view").classList.remove("hidden");
   }
 
@@ -151,14 +163,24 @@
   }
 
   async function loadSessions() {
+    const seq = ++state.sessionsReqSeq;
+    if (state.sessionsAbort) {
+      state.sessionsAbort.abort();
+    }
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    state.sessionsAbort = controller;
+
     const params = new URLSearchParams();
     if (state.filterFrom) params.set("from", state.filterFrom);
     if (state.filterCwd) params.set("cwd", state.filterCwd);
     if (state.filterQ) params.set("q", state.filterQ);
     if (state.includeEmpty) params.set("include_empty", "1");
     const qs = params.toString();
-    const resp = await apiFetch("/api/sessions" + (qs ? "?" + qs : ""));
+    const resp = await apiFetch("/api/sessions" + (qs ? "?" + qs : ""), {
+      signal: controller ? controller.signal : undefined,
+    });
     const data = await resp.json();
+    if (seq !== state.sessionsReqSeq) return;
     if (!resp.ok) throw new Error(data.error || "load sessions failed");
     state.sessions = data.sessions || [];
     state.cwds = data.cwds || [];
@@ -169,6 +191,13 @@
     renderTable();
   }
 
+  function loadSessionsSafe() {
+    loadSessions().catch((e) => {
+      if (!e || e.message === "forbidden" || e.name === "AbortError") return;
+      showToast(e.message);
+    });
+  }
+
   async function refreshAll() {
     $("btn-refresh").disabled = true;
     try {
@@ -176,9 +205,9 @@
       await loadSessions();
       showMain();
     } catch (e) {
-      if (e && e.message !== "forbidden") showToast("刷新失败: " + e.message);
+      if (e && e.message !== "forbidden" && e.name !== "AbortError") showToast("刷新失败: " + e.message);
     } finally {
-      if ($("closed-view").classList.contains("hidden")) {
+      if ($("closed-view").classList.contains("hidden") && $("unlock-view").classList.contains("hidden")) {
         $("btn-refresh").disabled = false;
       }
     }
@@ -197,7 +226,7 @@
         title: tipParts.join(" | "),
         onclick: () => {
           state.filterFrom = state.filterFrom === t.tool ? "" : t.tool;
-          loadSessions().catch((e) => showToast(e.message));
+          loadSessionsSafe();
         },
       },
         el("span", { class: "dot" + (t.home_exists ? " dot-ok" : "") }),
@@ -240,7 +269,7 @@
         onclick: () => {
           if (state.filterFrom === it.key) return;
           state.filterFrom = it.key;
-          loadSessions().catch((e) => showToast(e.message));
+          loadSessionsSafe();
         },
       },
         el("span", { text: it.label }),
@@ -620,24 +649,38 @@
   }
 
   async function copyText(txt, btn) {
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
+    let copied = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
         await navigator.clipboard.writeText(txt);
-      } else {
+        copied = true;
+      } catch (_e) {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      try {
         const ta = el("textarea", { text: txt });
         ta.style.position = "fixed";
         ta.style.opacity = "0";
         document.body.appendChild(ta);
         ta.select();
-        document.execCommand("copy");
+        copied = Boolean(document.execCommand("copy"));
         document.body.removeChild(ta);
+      } catch (_e) {
+        copied = false;
       }
-      const orig = btn.textContent;
-      btn.textContent = "已复制";
-      setTimeout(() => { btn.textContent = orig; }, 1600);
-    } catch (_e) {
-      showToast("复制失败，请手动选中命令复制");
     }
+    if (!copied) {
+      showToast("复制失败，请手动选中命令复制");
+      return;
+    }
+    btn.textContent = "已复制";
+    if (btn._copyTimer) clearTimeout(btn._copyTimer);
+    btn._copyTimer = setTimeout(() => {
+      btn.textContent = "复制继续命令";
+      btn._copyTimer = null;
+    }, 1600);
   }
 
   function openResultModal(dryRun, results) {
@@ -718,9 +761,15 @@
   async function shutdownServer() {
     if (!window.confirm("确定关闭本地 asb Web 服务吗？")) return;
     try {
-      await apiFetch("/api/shutdown", { method: "POST" });
-    } catch (_e) {
-      // Server may close connection immediately after writing response.
+      const resp = await apiFetch("/api/shutdown", { method: "POST" });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        showToast("关闭服务失败: " + (errData.error || resp.status));
+        return;
+      }
+    } catch (e) {
+      if (e && e.message === "forbidden") return;
+      // Server may close connection immediately after sending 200.
     }
     showClosed();
   }
@@ -730,19 +779,17 @@
     $("btn-shutdown").addEventListener("click", () => shutdownServer());
     $("cwd-select").addEventListener("change", (ev) => {
       state.filterCwd = ev.target.value;
-      loadSessions().catch((e) => showToast(e.message));
+      loadSessionsSafe();
     });
     let searchTimer = null;
     $("search-input").addEventListener("input", (ev) => {
       state.filterQ = ev.target.value;
       if (searchTimer) clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => {
-        loadSessions().catch((e) => showToast(e.message));
-      }, 220);
+      searchTimer = setTimeout(() => loadSessionsSafe(), 220);
     });
     $("chk-empty").addEventListener("change", (ev) => {
       state.includeEmpty = ev.target.checked;
-      loadSessions().catch((e) => showToast(e.message));
+      loadSessionsSafe();
     });
     $("chk-all").addEventListener("change", (ev) => toggleSelectAllVisible(ev.target.checked));
     $("btn-clear-sel").addEventListener("click", () => clearSelection());
@@ -751,7 +798,10 @@
       state.experimentalChecked = false;
       renderActionNotices();
     });
-    $("mode-select").addEventListener("change", () => renderActionNotices());
+    $("mode-select").addEventListener("change", () => {
+      state.experimentalChecked = false;
+      renderActionNotices();
+    });
     $("btn-advanced").addEventListener("click", () => $("advanced-panel").classList.toggle("hidden"));
     $("btn-dryrun").addEventListener("click", () => runMigrate(true));
     $("btn-migrate").addEventListener("click", () => runMigrate(false));
