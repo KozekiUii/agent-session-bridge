@@ -144,3 +144,106 @@ func TestCheckTables(t *testing.T) {
 		t.Fatalf("missing col err = %v", err)
 	}
 }
+
+func TestSnapshotReadOnlyCreatesNoSidecarsOnIdleWALDB(t *testing.T) {
+	t.Setenv("ASB_HOME", t.TempDir())
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "idle.db")
+
+	wdb, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`PRAGMA journal_mode=WAL;`,
+		`CREATE TABLE t (v TEXT);`,
+		`INSERT INTO t VALUES ('hello');`,
+	} {
+		if _, err := wdb.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := wdb.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Ensure clean idle state (no -wal/-shm left by writer close).
+	_ = os.Remove(dbPath + "-wal")
+	_ = os.Remove(dbPath + "-shm")
+
+	snap, cleanup, err := SnapshotReadOnly(dbPath)
+	if err != nil {
+		t.Fatalf("SnapshotReadOnly: %v", err)
+	}
+	var got string
+	if err := snap.QueryRow(`SELECT v FROM t`).Scan(&got); err != nil || got != "hello" {
+		cleanup()
+		t.Fatalf("got=%q err=%v", got, err)
+	}
+	cleanup()
+
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != 1 || ents[0].Name() != "idle.db" {
+		names := make([]string, len(ents))
+		for i, e := range ents {
+			names[i] = e.Name()
+		}
+		t.Fatalf("SnapshotReadOnly polluted source dir with sidecars: %v", names)
+	}
+}
+
+func TestSnapshotReadOnlyHandlesOrphanWALWithoutCreatingSHM(t *testing.T) {
+	t.Setenv("ASB_HOME", t.TempDir())
+	srcDir := t.TempDir()
+	livePath := filepath.Join(srcDir, "live.db")
+
+	wdb, err := sql.Open("sqlite", livePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`PRAGMA journal_mode=WAL;`,
+		`PRAGMA wal_autocheckpoint=0;`,
+		`CREATE TABLE t (id INTEGER PRIMARY KEY, v TEXT);`,
+		`INSERT INTO t VALUES (1, 'base');`,
+		`PRAGMA wal_checkpoint(TRUNCATE);`,
+		`INSERT INTO t VALUES (2, 'orphan-wal');`,
+	} {
+		if _, err := wdb.Exec(q); err != nil {
+			wdb.Close()
+			t.Fatal(err)
+		}
+	}
+	// Copy .db and -wal (without -shm) into a clean directory to simulate an orphan WAL.
+	orphanDir := t.TempDir()
+	orphanDB := filepath.Join(orphanDir, "orphan.db")
+	for _, suffix := range []string{"", "-wal"} {
+		b, err := os.ReadFile(livePath + suffix)
+		if err != nil {
+			wdb.Close()
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(orphanDB+suffix, b, 0o600); err != nil {
+			wdb.Close()
+			t.Fatal(err)
+		}
+	}
+	wdb.Close()
+
+	snap, cleanup, err := SnapshotReadOnly(orphanDB)
+	if err != nil {
+		t.Fatalf("SnapshotReadOnly(orphan): %v", err)
+	}
+	var count int
+	if err := snap.QueryRow(`SELECT COUNT(*) FROM t`).Scan(&count); err != nil || count != 2 {
+		cleanup()
+		t.Fatalf("count=%d err=%v, want 2", count, err)
+	}
+	cleanup()
+
+	if _, err := os.Stat(orphanDB + "-shm"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("SnapshotReadOnly created -shm in source dir: err=%v", err)
+	}
+}

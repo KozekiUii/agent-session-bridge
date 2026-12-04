@@ -102,7 +102,7 @@ func (a *Adapter) List(f adapter.ListFilter) ([]adapter.SessionInfo, error) {
 			continue
 		}
 		mod := st.ModTime()
-		if wst, err := os.Stat(p + "-wal"); err == nil && wst.ModTime().After(mod) {
+		if wst, err := os.Stat(p + "-wal"); err == nil && wst.Size() > 0 && wst.ModTime().After(mod) {
 			mod = wst.ModTime()
 		}
 		id := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))

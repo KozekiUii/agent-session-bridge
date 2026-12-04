@@ -67,23 +67,28 @@ func SnapshotReadOnly(path string) (*sql.DB, func(), error) {
 		_ = os.Remove(snapPath + "-shm")
 	}
 
-	if err := vacuumInto(path, snapPath, "mode=ro&_pragma=busy_timeout(3000)"); err != nil {
-		removeSnap()
-		if isBusyErr(err) {
-			return nil, nil, fmt.Errorf("%w: %s is locked (%v)", errs.ErrSourceChanging, path, err)
-		}
-		// Only fall back to immutable=1 when no non-empty WAL sidecar exists,
-		// otherwise immutable mode would silently ignore uncheckpointed commits.
-		if !hasNonEmptyWAL(path) {
-			if err2 := vacuumInto(path, snapPath, "mode=ro&immutable=1"); err2 == nil {
-				goto openSnap
-			}
+	var snapErr error
+	switch {
+	case !hasNonEmptyWAL(path):
+		// Idle/non-WAL database: immutable=1 prevents SQLite from creating
+		// -wal/-shm sidecar files in the source directory.
+		snapErr = vacuumInto(path, snapPath, "mode=ro&immutable=1")
+		if snapErr == nil && hasNonEmptyWAL(path) {
+			// A writer started a WAL transaction while we read; re-snapshot live.
 			removeSnap()
+			snapErr = snapshotLiveWAL(path, tmpDir, snapPath)
 		}
-		return nil, nil, fmt.Errorf("%w: snapshot %s: %v", errs.ErrUnsupported, path, err)
+	default:
+		snapErr = snapshotLiveWAL(path, tmpDir, snapPath)
+	}
+	if snapErr != nil {
+		removeSnap()
+		if errors.Is(snapErr, errs.ErrSourceChanging) || isBusyErr(snapErr) {
+			return nil, nil, fmt.Errorf("%w: %s is busy or changing (%v)", errs.ErrSourceChanging, path, snapErr)
+		}
+		return nil, nil, fmt.Errorf("%w: snapshot %s: %v", errs.ErrUnsupported, path, snapErr)
 	}
 
-openSnap:
 	snapURI, err := fileURI(snapPath, "mode=ro&_pragma=query_only(ON)")
 	if err != nil {
 		removeSnap()
@@ -145,6 +150,41 @@ func fileURI(path, query string) (string, error) {
 	}
 	u := url.URL{Scheme: "file", Path: p, RawQuery: query}
 	return u.String(), nil
+}
+
+func snapshotLiveWAL(srcPath, tmpDir, snapPath string) error {
+	if fileExists(srcPath + "-shm") {
+		// Live WAL database with existing -shm: attach read-only without creating files.
+		return vacuumInto(srcPath, snapPath, "mode=ro&_pragma=busy_timeout(3000)")
+	}
+	// Orphan non-empty -wal without -shm: stage .db and -wal into our private tmp dir
+	// so SQLite can recover and vacuum the copy without creating -shm in the source dir.
+	dbBytes, err := fsx.ReadStable(srcPath)
+	if err != nil {
+		return err
+	}
+	walBytes, err := fsx.ReadStable(srcPath + "-wal")
+	if err != nil {
+		return err
+	}
+	stagePath := filepath.Join(tmpDir, "stage-"+ids.Hex(16)+".db")
+	defer func() {
+		_ = os.Remove(stagePath)
+		_ = os.Remove(stagePath + "-wal")
+		_ = os.Remove(stagePath + "-shm")
+	}()
+	if err := os.WriteFile(stagePath, dbBytes, 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(stagePath+"-wal", walBytes, 0o600); err != nil {
+		return err
+	}
+	return vacuumInto(stagePath, snapPath, "_pragma=busy_timeout(3000)")
+}
+
+func fileExists(path string) bool {
+	st, err := os.Stat(path)
+	return err == nil && !st.IsDir()
 }
 
 func hasNonEmptyWAL(path string) bool {
