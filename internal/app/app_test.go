@@ -43,7 +43,36 @@ func setup(t *testing.T) (*registry.Registry, map[string]string) {
 	homes["agy-cli"] = filepath.Join(root, "agy-cli")
 	writeAgyFixture(t, homes["agy-desktop"], "22222222-2222-4222-8222-222222222222", 1)
 	writeAgyFixture(t, homes["agy-cli"], "33333333-3333-4333-8333-333333333333", 17)
+	writeAgySummariesDB(t, homes["agy-desktop"])
+	writeAgySummariesDB(t, homes["agy-cli"])
 	return registry.New(homes), homes
+}
+
+func writeAgySummariesDB(t *testing.T, home string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(home, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		title TEXT NOT NULL DEFAULT "",
+		preview TEXT NOT NULL DEFAULT "",
+		step_count INTEGER NOT NULL DEFAULT 0,
+		last_modified_time DATETIME NOT NULL,
+		workspace_uris TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT "",
+		source TEXT NOT NULL DEFAULT "",
+		project_id TEXT NOT NULL DEFAULT "",
+		last_user_input_time DATETIME NOT NULL,
+		last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
+		app_data_dir TEXT NOT NULL DEFAULT "",
+		raw_summary BLOB
+	);`)
+	if err != nil {
+		t.Fatal(err)
+	}
 }
 
 func writeAgyFixture(t *testing.T, home, id string, source int) {

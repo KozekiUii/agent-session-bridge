@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/KozekiUii/agent-session-bridge/internal/adapter/agy"
+	_ "modernc.org/sqlite"
 )
 
 func TestVersionCommand(t *testing.T) {
@@ -146,5 +150,63 @@ func TestDoctorShowsFiveEndpoints(t *testing.T) {
 	}
 	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || len(payload.Tools) != 5 {
 		t.Fatalf("doctor json = %s (%v)", out.String(), err)
+	}
+}
+
+func TestMigrateAntigravityNativeExperimentalFlag(t *testing.T) {
+	restore := agy.SetRunningCheck(func(func(string) bool) (bool, error) { return false, nil })
+	defer restore()
+
+	h := homeArgs(t, `D:\work\calc`)
+	var cliHome string
+	for i := 0; i < len(h)-1; i++ {
+		if h[i] == "--home" && strings.HasPrefix(h[i+1], "agy-cli=") {
+			cliHome = strings.TrimPrefix(h[i+1], "agy-cli=")
+		}
+	}
+	if err := os.MkdirAll(cliHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(cliHome, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`CREATE TABLE conversation_summaries (
+		conversation_id TEXT PRIMARY KEY,
+		title TEXT NOT NULL DEFAULT "",
+		preview TEXT NOT NULL DEFAULT "",
+		step_count INTEGER NOT NULL DEFAULT 0,
+		last_modified_time DATETIME NOT NULL,
+		workspace_uris TEXT NOT NULL,
+		status TEXT NOT NULL DEFAULT "",
+		source TEXT NOT NULL DEFAULT "",
+		project_id TEXT NOT NULL DEFAULT "",
+		last_user_input_time DATETIME NOT NULL,
+		last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
+		app_data_dir TEXT NOT NULL DEFAULT "",
+		raw_summary BLOB
+	);`)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Without --experimental: must fail with exit code 4 (ErrUnsupported).
+	var out, errOut bytes.Buffer
+	argsNoExp := append([]string{"migrate", "claude:1111", "--to", "agy-cli", "--mode", "native"}, h...)
+	if code := run(argsNoExp, &out, &errOut); code != 4 {
+		t.Fatalf("without --experimental: code=%d out=%s err=%s, want 4", code, out.String(), errOut.String())
+	}
+
+	// With --experimental: must succeed natively.
+	out.Reset()
+	errOut.Reset()
+	argsExp := append([]string{"migrate", "claude:1111", "--to", "agy-cli", "--mode", "native", "--experimental", "--json"}, h...)
+	if code := run(argsExp, &out, &errOut); code != 0 {
+		t.Fatalf("with --experimental: code=%d err=%s", code, errOut.String())
+	}
+	var res map[string]any
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res["mode"] != "native" || res["id"] == "" {
+		t.Fatalf("result = %s (%v)", out.String(), err)
 	}
 }

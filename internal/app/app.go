@@ -28,12 +28,13 @@ const (
 )
 
 type Options struct {
-	To     string
-	Mode   string // "" = default for the target (spec §4)
-	Cwd    string
-	DryRun bool
-	Budget int
-	Now    time.Time
+	To           string
+	Mode         string // "" = default for the target (spec §4)
+	Cwd          string
+	DryRun       bool
+	Experimental bool // allow native writes to unverified target versions (spec §5.4)
+	Budget       int
+	Now          time.Time
 }
 
 type Result struct {
@@ -109,7 +110,7 @@ func Migrate(reg *registry.Registry, src adapter.Adapter, info adapter.SessionIn
 	if !explicit {
 		mode = DefaultMode(dst.Name())
 	}
-	wopt := adapter.WriteOptions{Cwd: opt.Cwd, DryRun: opt.DryRun, Now: opt.Now}
+	wopt := adapter.WriteOptions{Cwd: opt.Cwd, DryRun: opt.DryRun, Experimental: opt.Experimental, Now: opt.Now}
 	if mode == ModeNative {
 		if perr := dst.Preflight(wopt); perr != nil {
 			if explicit {

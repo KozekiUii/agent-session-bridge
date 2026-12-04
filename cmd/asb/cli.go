@@ -26,7 +26,7 @@ Usage:
   asb list    [--from <tool>] [--cwd <dir> | --all] [--include-empty] [--limit N] [--json]
   asb inspect <session> [--from <tool>] [--json]
   asb migrate [<session>] --to <tool> [--from <tool>] [--latest] [--mode native|handoff]
-              [--cwd <dir>] [--budget N] [--dry-run] [--json]
+              [--experimental] [--cwd <dir>] [--budget N] [--dry-run] [--json]
   asb export  <session> [--format md|ir] [--from <tool>] [--budget N] [-o <file>]
   asb doctor  [--json]
   asb version
@@ -303,7 +303,7 @@ func (e *env) migrate(args []string) error {
 	cwd := c.fs.String("cwd", "", "working directory recorded in the target session (default: source cwd)")
 	budget := c.fs.Int("budget", 0, "handoff character budget (default 60000)")
 	dry := c.fs.Bool("dry-run", false, "read, convert and validate without writing anything")
-	c.fs.Bool("experimental", false, "allow native writes to unverified target versions (Antigravity, M3)")
+	experimental := c.fs.Bool("experimental", false, "allow native writes to unverified target versions (Antigravity)")
 	pos, err := c.parse(args)
 	if err != nil {
 		return err
@@ -322,7 +322,7 @@ func (e *env) migrate(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := app.Migrate(reg, a, info, app.Options{To: *to, Mode: *mode, Cwd: *cwd, DryRun: *dry, Budget: *budget})
+	res, err := app.Migrate(reg, a, info, app.Options{To: *to, Mode: *mode, Cwd: *cwd, DryRun: *dry, Experimental: *experimental, Budget: *budget})
 	if err != nil {
 		return err
 	}
