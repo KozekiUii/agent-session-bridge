@@ -1,0 +1,12 @@
+{"type":"last-prompt","leafUuid":"u1","sessionId":"11111111-1111-4111-8111-111111111111"}
+{"type":"user","uuid":"u1","parentUuid":null,"isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:00.000Z","message":{"role":"user","content":"Fix the failing test in calc.go"}}
+{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"assistant","model":"claude-test","content":[{"type":"thinking","thinking":"private plan","signature":"sig"}]}}
+{"type":"assistant","uuid":"a2","parentUuid":"a1","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:02.000Z","message":{"role":"assistant","model":"claude-test","content":[{"type":"text","text":"Let me run the tests."}]}}
+{"type":"assistant","uuid":"a3","parentUuid":"a2","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:03.000Z","message":{"role":"assistant","model":"claude-test","content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"go test ./..."}}]}}
+{"type":"user","uuid":"u2","parentUuid":"a3","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:04.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"FAIL: TestAdd","is_error":true}]}}
+{"type":"user","uuid":"m1","parentUuid":"u2","isSidechain":false,"isMeta":true,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:05.000Z","message":{"role":"user","content":"<local-command-caveat>ignore</local-command-caveat>"}}
+{"type":"assistant","uuid":"s1","parentUuid":"m1","isSidechain":true,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:06.000Z","message":{"role":"assistant","content":[{"type":"text","text":"side work"}]}}
+{"type":"user","uuid":"x1","parentUuid":"m1","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:07.000Z","message":{"role":"user","content":"abandoned branch"}}
+{"type":"assistant","uuid":"a4","parentUuid":"m1","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:08.000Z","message":{"role":"assistant","model":"claude-test","content":[{"type":"text","text":"The Add function subtracts; fixed it."}]}}
+{"type":"system","uuid":"y1","parentUuid":"a4","isSidechain":false,"subtype":"stop_hook_summary","cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:09.000Z"}
+{"type":"user","uuid":"u3","parentUuid":"y1","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:10.000Z","message":{"role":"user","content":"Thanks!"}}

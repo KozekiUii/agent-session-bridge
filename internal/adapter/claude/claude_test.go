@@ -1,0 +1,143 @@
+package claude
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/KozekiUii/agent-session-bridge/internal/adapter"
+	"github.com/KozekiUii/agent-session-bridge/internal/errs"
+	"github.com/KozekiUii/agent-session-bridge/internal/ir"
+)
+
+const fixtureID = "11111111-1111-4111-8111-111111111111"
+
+func fixtureHome(t *testing.T) (home, path string) {
+	t.Helper()
+	home = t.TempDir()
+	dir := filepath.Join(home, "projects", "D--work-calc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join("testdata", "basic.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(dir, fixtureID+".jsonl")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return home, path
+}
+
+func summarize(evs []ir.Event) []string {
+	out := make([]string, len(evs))
+	for i, e := range evs {
+		out[i] = fmt.Sprintf("%s|%s|%s|%s|%s|%s|%v", e.Kind, e.Role, e.Text, e.ToolCallID, e.ToolName, e.ArgsJSON, e.IsError)
+	}
+	return out
+}
+
+func TestReadBasic(t *testing.T) {
+	_, path := fixtureHome(t)
+	s, err := New("unused").Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"message|user|Fix the failing test in calc.go||||false",
+		"message|assistant|Let me run the tests.||||false",
+		`tool_call|||toolu_1|Bash|{"command":"go test ./..."}|false`,
+		"tool_result||FAIL: TestAdd|toolu_1|||true",
+		"message|assistant|The Add function subtracts; fixed it.||||false",
+		"message|user|Thanks!||||false",
+	}
+	if got := summarize(s.Events); !reflect.DeepEqual(got, want) {
+		t.Fatalf("events:\n got %q\nwant %q", got, want)
+	}
+	if s.Losses.String() != "ignored:meta=1, ignored:system=1, thinking=1" {
+		t.Fatalf("losses = %s", s.Losses)
+	}
+	if s.Cwd != `D:\work\calc` || s.Model != "claude-test" || s.SourceID != fixtureID {
+		t.Fatalf("meta = %q %q %q", s.Cwd, s.Model, s.SourceID)
+	}
+}
+
+func TestListBasic(t *testing.T) {
+	home, _ := fixtureHome(t)
+	a := New(home)
+	list, err := a.List(adapter.ListFilter{})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if list[0].ID != fixtureID || list[0].Title != "Fix the failing test in calc.go" || list[0].Cwd != `D:\work\calc` {
+		t.Fatalf("info = %+v", list[0])
+	}
+	if other, _ := a.List(adapter.ListFilter{Cwd: `D:\elsewhere`}); len(other) != 0 {
+		t.Fatalf("cwd filter leaked: %+v", other)
+	}
+}
+
+func TestWriteRoundTrip(t *testing.T) {
+	_, path := fixtureHome(t)
+	src, err := New("x").Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dst := New(t.TempDir())
+	if err := dst.Preflight(adapter.WriteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	opt := adapter.WriteOptions{Now: time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)}
+	res, err := dst.Write(src, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dst.Home(), "projects", "D--work-calc", res.ID+".jsonl"); res.Path != want {
+		t.Fatalf("path = %s, want %s", res.Path, want)
+	}
+	back, err := dst.Read(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(summarize(back.Events), summarize(src.Events)) {
+		t.Fatalf("round trip mismatch:\n got %q\nwant %q", summarize(back.Events), summarize(src.Events))
+	}
+	res2, err := dst.Write(src, opt)
+	if err != nil || res2.ID == res.ID {
+		t.Fatalf("second write must create a new session: %v %s", err, res2.ID)
+	}
+}
+
+func TestWriteDryRunWritesNothing(t *testing.T) {
+	_, path := fixtureHome(t)
+	src, _ := New("x").Read(path)
+	dst := New(t.TempDir())
+	res, err := dst.Write(src, adapter.WriteOptions{DryRun: true, Now: time.Now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(res.Path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dry run created %s", res.Path)
+	}
+}
+
+func TestPreflightMissingHome(t *testing.T) {
+	err := New(filepath.Join(t.TempDir(), "nope")).Preflight(adapter.WriteOptions{})
+	if !errors.Is(err, errs.ErrNotFound) {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestEncodeDir(t *testing.T) {
+	cases := map[string]string{`D:\work\calc`: "D--work-calc", `E:\Study\科研`: "E--Study---", `C:\a.b_c`: "C--a-b-c"}
+	for in, want := range cases {
+		if got := EncodeDir(in); got != want {
+			t.Errorf("EncodeDir(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
