@@ -1,7 +1,7 @@
 # agent-session-bridge (`asb`) 设计规格
 
 - 日期：2026-12-04
-- 状态：草案 v3（已按两轮独立审阅意见修订），待用户审阅
+- 状态：草案 v4（已按两轮独立审阅意见修订；v1 范围收窄为 Windows），待用户审阅
 - 协议：MIT
 - 参考：[xhluca/session-migrate](https://github.com/xhluca/session-migrate)（MIT）。借鉴其架构和公开的格式说明，不复制代码。
 
@@ -18,7 +18,11 @@
    - Antigravity 桌面版（`agy-desktop`）
    - Antigravity CLI（`agy-cli`）
 2. 尽量生成原生、可以直接 resume 的会话。做不到时，生成上下文交接文件（handoff）。
-3. Go 单二进制，零运行时依赖，Windows / macOS / Linux 都能用，开源到 GitHub。
+3. Go 单二进制，零运行时依赖，开源到 GitHub。
+4. **v1 只验证、只发布 Windows 10/11（amd64、arm64）。**
+   - 代码保持可移植：平台相关的实现只放在 `*_windows.go` 里；其他平台只提供桩实现，返回“暂不支持该平台”的错误。
+   - CI 对 darwin 和 linux 只做编译检查。
+   - macOS / Linux 的实际支持放到 v2。
 
 **成功标准**
 
@@ -36,6 +40,7 @@
 - 通过 Antigravity 本地 API 注入会话。v1 的 Antigravity handoff 只生成 Markdown 文件。
 - 上述 5 个端点以外的工具。架构上预留扩展点。
 - 跨机器同步。用户可以自己拷贝会话目录，再用 `--home` 指定读取位置。
+- 在 macOS / Linux 上运行、测试和发布（整体推迟到 v2）。
 
 ## 3. 已确认决策
 
@@ -47,6 +52,7 @@
 | 架构 | 以中间表示（IR）为中心：每个端点只实现一对 Reader / Writer |
 | Antigravity | 桌面版和 CLI 都支持，都可以作为源和目标 |
 | 名称 | 仓库 `agent-session-bridge`，命令 `asb` |
+| 平台 | v1 只支持 Windows（amd64 + arm64），代码保持可移植，macOS / Linux 放到 v2 |
 
 ## 4. 支持矩阵与默认模式
 
@@ -70,7 +76,7 @@
 
 ## 5. 各端点格式要点
 
-下面的内容基于本机观察（Windows，2026-12）。macOS 和 Linux 上同样以用户 home 目录为基准，在 M1/M2 阶段验证。
+下面的内容基于本机观察（Windows，2026-12）。默认路径全部由 `os.UserHomeDir()`（即 `%USERPROFILE%`）拼接得到；macOS / Linux 上的路径放到 v2 验证。
 
 **根目录覆盖**：每个端点的根目录都可以覆盖，优先级如下：
 
@@ -147,7 +153,7 @@
 | 新建会话时 `trajectory_meta.source` | `1` | `17` |
 | 摘要 proto 缓存文件 | `agyhub_summaries_proto.pb` | `jetbox_summaries_proto.pb` |
 | summaries 行的 `app_data_dir` | `antigravity` | `antigravity-cli` |
-| 运行中检测（按可执行文件路径） | `.../Programs/antigravity/` 下的 `Antigravity`、`language_server` | `.../agy/bin/agy` |
+| 运行中检测（按可执行文件路径） | `%LOCALAPPDATA%\Programs\antigravity\` 下的 `Antigravity.exe`、`language_server.exe` | `%LOCALAPPDATA%\agy\bin\agy.exe` |
 | 观察版本 | 桌面版 hub-2.38.0 | agy 1.5.23 |
 
 - 读取时，同一根目录下 `trajectory_meta.source` 为 `1` 或 `17` 的会话都接受，因为桌面版目录里实际存在 `source=17` 的会话。
@@ -217,7 +223,8 @@ internal/handoff/        历史压缩与 Markdown 渲染
 internal/fsx/            不覆盖发布、私有目录、快照、清理
 internal/sqlitex/        纯 Go SQLite（modernc.org/sqlite）封装和表结构校验
 internal/pbwire/         有界的 protobuf wire 编解码（不生成代码）
-internal/proc/           跨平台进程检测（按可执行文件路径）
+internal/proc/           进程检测（按可执行文件路径）：proc_windows.go 用 golang.org/x/sys/windows 的
+                         Toolhelp32 快照和 QueryFullProcessImageName；proc_other.go 是桩实现，返回 ErrUnsupportedPlatform
 testdata/                合成 fixture（禁止放真实会话）
 ```
 
@@ -301,7 +308,7 @@ asb version
 
 - **清单**：`~/.asb/manifests/<migration-id>.json`。记录源和目标的标识、路径、哈希、版本、事件数和损耗计数，不包含消息正文。
 - **不覆盖发布**：
-  - 先写到同一目录下的临时文件，然后用 `os.Link` 硬链接到最终文件名。目标已存在时，这一步在 Windows（NTFS）、macOS、Linux 上都会失败，从而保证不覆盖。成功后删除临时文件。
+  - 先写到同一目录下的临时文件，然后用 `os.Link` 硬链接到最终文件名。在 NTFS 上，目标已存在时这一步会失败，从而保证不覆盖；macOS 和 Linux 上语义相同，v2 可以直接复用。成功后删除临时文件。
   - 文件系统不支持硬链接时（如 FAT / exFAT），改用 `O_CREATE|O_EXCL` 直接创建最终文件写入，失败就删除。
   - 不使用 `os.Rename` 发布新文件，因为它在 Windows 上会覆盖已有文件。
 
@@ -338,8 +345,8 @@ asb version
 
 - **源只读**：所有源文件都只读打开，SQLite 用 `mode=ro` 加快照。读取前后比对文件的大小和 mtime，发生变化就返回退出码 3。
 - **私有目录**：
-  - `~/.asb/` 及其子目录（`manifests`、`handoffs`、`backups`、`tmp`）在 Unix 上用 `0700` 创建，文件用 `0600`。
-  - Windows 上 Unix 权限位无效，依赖用户目录默认继承的 ACL（只有当前用户和管理员可以访问），README 中说明这一点。
+  - `~/.asb/`（即 `%USERPROFILE%\.asb\`）及其子目录（`manifests`、`handoffs`、`backups`、`tmp`）放在用户目录下，依赖默认继承的 ACL（只有当前用户、SYSTEM 和管理员可以访问），README 中说明这一点。
+  - 代码里仍然传 `0700` / `0600`，这两个权限位在 Windows 上无效，v2 在 Unix 上自动生效。
   - 快照等临时文件放在 `~/.asb/tmp/`，进程结束时（包括出错）删除。
   - 索引备份（含标题和预览）只保留最近 5 份。
 - **运行中检测**：
@@ -356,7 +363,9 @@ asb version
 3. **配对测试**：孤儿结果、缺失结果、重复 ID、顺序错乱四种情况。
 4. **Antigravity 结构测试**：生成的会话库通过表结构校验和 protobuf 回读；索引插入、缓存替换、回滚都在临时目录的副本上测试。
 5. **故障注入**：源文件被并发写入、目标文件已存在、表结构不符、目标进程正在运行，都要返回预期的退出码；回滚后不能有残留文件。
-6. **CI**：GitHub Actions 在 `ubuntu-latest`、`macos-latest`、`windows-latest` 上运行 `go vet`、`go test ./...`，并交叉编译所有目标平台。
+6. **CI**：GitHub Actions
+   - `windows-latest` 上运行 `go vet` 和 `go test ./...`。
+   - 另做一步编译检查：`GOOS=windows`（amd64、arm64）、`GOOS=darwin`、`GOOS=linux` 各执行一次 `go build ./...`，确保代码始终可移植。
 7. **发布前手动清单**：对每个目标端点，在真实客户端里完成一次"迁移 → 继续会话 → 追问"，并记录各工具的版本。
 
 fixture 只用合成内容，禁止提交真实会话。
@@ -364,11 +373,11 @@ fixture 只用合成内容，禁止提交真实会话。
 ## 13. 发布与开源
 
 - **仓库**：`github.com/<账号>/agent-session-bridge`。账号在发布时确认，当前 git 身份是 `KozekiUii`。
-- **构建产物**：用 GoReleaser 构建 `windows`、`darwin`、`linux` 三个平台，每个平台都有 `amd64` 和 `arm64`，附带 `checksums.txt`。
+- **构建产物**：用 GoReleaser 构建 `windows_amd64.zip` 和 `windows_arm64.zip`，附带 `checksums.txt`。macOS / Linux 产物放到 v2。
 - **安装方式**：
   - 从 GitHub Release 下载。
   - `go install github.com/<账号>/agent-session-bridge/cmd/asb@latest`。
-  - 以后再考虑 Homebrew tap 和 Scoop bucket。
+  - 以后再考虑 Scoop bucket 和 winget。
 - **仓库文件**：`LICENSE`（MIT）；`README`（中文和英文，包括支持矩阵、安全和隐私提示、对 session-migrate 的致谢）。
 - **体积**：二进制目标不超过 25MB，体积主要来自纯 Go SQLite 驱动。
 
@@ -380,18 +389,19 @@ fixture 只用合成内容，禁止提交真实会话。
 | Antigravity 原生写入字段不全 | 写出损坏或缺内容的会话 | 默认 handoff，原生写入需要显式开启；严格按 §5.4 的字段清单；做真实客户端验证后才把版本加入白名单 |
 | proto 缓存更新失败 | 新会话不出现在列表中 | 基于哈希的乐观替换；失败时完整回滚，或提示重启应用 |
 | Codex 会话列表依赖 SQLite | 迁入的会话在列表里看不到 | M1 验证回填机制，必要时在预检通过后插入 `threads` 表 |
-| 跨平台路径差异 | 找不到会话 | 统一用 `os.UserHomeDir()`，支持覆盖，CI 覆盖三个平台 |
+| 后续扩展到 macOS / Linux 时代码不可移植 | v2 需要重构 | 平台相关代码隔离在 `*_windows.go`；路径一律用 `filepath` 和 `os.UserHomeDir()`；CI 对 darwin / linux 做编译检查 |
 
 ## 15. 里程碑
 
 1. **M1 核心**：IR、配对校验、Claude / Codex（paginated 和 legacy）/ Pi 的读写、`list`、`inspect`、`migrate`、`doctor`、`export`，以及路由矩阵测试。
 2. **M2 Antigravity 读取与 handoff**：两个变体的读取，以及 Markdown 交接。
 3. **M3 Antigravity 原生写入**（实验性）：两个变体，含预检、回滚和真实客户端验证。
-4. **M4 发布**：GoReleaser、CI、README、LICENSE，推送到 GitHub。
+4. **M4 发布**：GoReleaser（只发 Windows）、CI、README、LICENSE，推送到 GitHub。
 
 ## 16. 实现阶段待验证项
 
 - Pi：继续会话的命令；目录编码规则在更多样本上是否成立。
 - Codex：是否会从 rollout 自动回填 `threads` 表；注入型上下文的完整前缀清单；生成 legacy rollout 后能否在列表中看到并继续会话。
 - Claude：压缩摘要记录的准确标记；`last-prompt` 缺失时选出的分支是否正确。
-- Antigravity：`trajectory_metadata_blob` 的最小字段；proto 缓存条目的格式；`agy --conversation` 能否打开迁入的会话；macOS 和 Linux 上的根目录路径；presence 锁文件能否用来判断应用是否在运行。
+- Antigravity：`trajectory_metadata_blob` 的最小字段；proto 缓存条目的格式；`agy --conversation` 能否打开迁入的会话；presence 锁文件能否用来判断应用是否在运行。
+- Windows：硬链接在非 NTFS 卷（如 exFAT 移动盘）上的回退路径；中文和含空格的路径。
