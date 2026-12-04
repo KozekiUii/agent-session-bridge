@@ -2,18 +2,17 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
 
 func TestVersionCommand(t *testing.T) {
 	var out, errOut bytes.Buffer
-	code := run([]string{"version"}, &out, &errOut)
-	if code != 0 {
-		t.Fatalf("exit code = %d, stderr = %s", code, errOut.String())
-	}
-	if !strings.HasPrefix(out.String(), "asb ") {
-		t.Fatalf("unexpected output %q", out.String())
+	if code := run([]string{"version"}, &out, &errOut); code != 0 || !strings.HasPrefix(out.String(), "asb ") {
+		t.Fatalf("code=%d out=%q err=%q", code, out.String(), errOut.String())
 	}
 }
 
@@ -21,5 +20,80 @@ func TestUnknownCommandIsUsageError(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := run([]string{"nope"}, &out, &errOut); code != 2 {
 		t.Fatalf("exit code = %d, want 2", code)
+	}
+}
+
+// homeArgs copies fixtures into temp homes; cwd replaces the fixtures' D:\work\calc.
+func homeArgs(t *testing.T, cwd string) []string {
+	t.Helper()
+	t.Setenv("ASB_HOME", t.TempDir())
+	root := t.TempDir()
+	esc := strings.ReplaceAll(cwd, `\`, `\\`)
+	files := map[string][2]string{
+		"claude": {"../../internal/adapter/claude/testdata/basic.jsonl", "projects/x/11111111-1111-4111-8111-111111111111.jsonl"},
+		"codex":  {"../../internal/adapter/codex/testdata/legacy.jsonl", "sessions/2026/12/01/rollout-2026-12-01T10-00-00-01900000-0000-7000-8000-000000000002.jsonl"},
+		"pi":     {"../../internal/adapter/pi/testdata/basic.jsonl", "sessions/--x--/2026-12-01T10-00-00-000Z_01900000-0000-7000-8000-0000000000aa.jsonl"},
+	}
+	var args []string
+	for tool, f := range files {
+		data, err := os.ReadFile(f[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		data = bytes.ReplaceAll(data, []byte(`D:\\work\\calc`), []byte(esc))
+		dst := filepath.Join(root, tool, filepath.FromSlash(f[1]))
+		os.MkdirAll(filepath.Dir(dst), 0o700)
+		os.WriteFile(dst, data, 0o600)
+		args = append(args, "--home", tool+"="+filepath.Join(root, tool))
+	}
+	return args
+}
+
+func TestListJSON(t *testing.T) {
+	var out, errOut bytes.Buffer
+	args := append([]string{"list", "--all", "--json"}, homeArgs(t, `D:\work\calc`)...)
+	if code := run(args, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d err=%s", code, errOut.String())
+	}
+	var list []map[string]any
+	if err := json.Unmarshal(out.Bytes(), &list); err != nil || len(list) != 3 {
+		t.Fatalf("list = %s (%v)", out.String(), err)
+	}
+}
+
+func TestMigrateDryRunJSONAndFlagOrder(t *testing.T) {
+	var out, errOut bytes.Buffer
+	args := append([]string{"migrate", "claude:1111", "--to", "pi", "--dry-run", "--json"}, homeArgs(t, `D:\work\calc`)...)
+	if code := run(args, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d err=%s", code, errOut.String())
+	}
+	var res map[string]any
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil || res["mode"] != "native" || res["dry_run"] != true {
+		t.Fatalf("result = %s", out.String())
+	}
+}
+
+func TestMigrateUsageErrors(t *testing.T) {
+	var out, errOut bytes.Buffer
+	h := homeArgs(t, `D:\work\calc`)
+	if code := runWith(append([]string{"migrate", "claude:1111"}, h...), strings.NewReader(""), &out, &errOut, false); code != 2 {
+		t.Fatalf("missing --to: code=%d", code)
+	}
+	if code := runWith(append([]string{"migrate", "--to", "pi"}, h...), strings.NewReader(""), &out, &errOut, false); code != 2 {
+		t.Fatalf("non-TTY without session: code=%d", code)
+	}
+}
+
+func TestInteractivePicker(t *testing.T) {
+	dir := t.TempDir()
+	h := homeArgs(t, dir) // read fixtures before changing directory
+	t.Chdir(dir)
+	var out, errOut bytes.Buffer
+	args := append([]string{"migrate", "--from", "claude", "--to", "pi", "--dry-run"}, h...)
+	if code := runWith(args, strings.NewReader("1\n"), &out, &errOut, true); code != 0 {
+		t.Fatalf("code=%d out=%s err=%s", code, out.String(), errOut.String())
+	}
+	if !strings.Contains(out.String(), "Select a session number") || !strings.Contains(out.String(), "Dry run:") {
+		t.Fatalf("out = %s", out.String())
 	}
 }
