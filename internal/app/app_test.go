@@ -99,7 +99,7 @@ func TestMigrateFallsBackToHandoffWhenTargetMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Mode != ModeHandoff || res.FallbackReason == "" {
+	if res.Mode != ModeHandoff || res.FallbackReason == "" || res.TargetSHA256 == "" {
 		t.Fatalf("result = %+v", res)
 	}
 	if b, err := os.ReadFile(res.Path); err != nil || len(b) == 0 {

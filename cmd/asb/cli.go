@@ -333,7 +333,7 @@ func (e *env) migrate(args []string) error {
 	if res.DryRun {
 		verb = "Dry run:"
 	}
-	fmt.Fprintf(e.stdout, "%s %s -> %s (%s)\n", verb, info.Ref(), res.Target, res.Mode)
+	fmt.Fprintf(e.stdout, "%s %s -> %s (%s)\n", verb, res.Source.Ref(), res.Target, res.Mode)
 	if res.FallbackReason != "" {
 		fmt.Fprintf(e.stdout, "  Fallback: native write unavailable: %s\n", res.FallbackReason)
 	}

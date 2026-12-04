@@ -44,7 +44,13 @@ func repairSegment(seg []ir.Event, losses ir.Losses, seen map[string]int) []ir.E
 		}
 		orig := evs[i].ToolCallID
 		if n := seen[orig]; n > 0 {
-			evs[i].ToolCallID = fmt.Sprintf("%s_dup%d", orig, n)
+			cand := fmt.Sprintf("%s_dup%d", orig, n)
+			for seen[cand] > 0 {
+				n++
+				cand = fmt.Sprintf("%s_dup%d", orig, n)
+			}
+			evs[i].ToolCallID = cand
+			seen[cand]++
 			losses.Add("duplicate_id", 1)
 		}
 		seen[orig]++

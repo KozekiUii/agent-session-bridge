@@ -3,8 +3,12 @@
 package claude
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,8 +22,10 @@ import (
 )
 
 const (
-	Name          = "claude"
-	writerVersion = "2.1.335" // Claude Code version observed when the writer was validated
+	Name             = "claude"
+	writerVersion    = "2.1.335" // Claude Code version observed when the writer was validated
+	listHeadBytes    = 512 << 10
+	listMaxLineBytes = 16 << 20
 )
 
 type Adapter struct{ home string }
@@ -82,40 +88,103 @@ func (a *Adapter) List(f adapter.ListFilter) ([]adapter.SessionInfo, error) {
 		if err != nil {
 			continue
 		}
-		head, err := fsx.ReadHead(p, 512<<10)
+		head, err := fsx.ReadHead(p, listHeadBytes)
 		if err != nil {
 			continue
 		}
 		info := adapter.SessionInfo{Tool: Name, ID: strings.TrimSuffix(filepath.Base(p), ".jsonl"),
 			Path: p, UpdatedAt: st.ModTime(), Empty: true}
 		for _, ln := range jsonl.Split(head) {
-			var r record
-			if json.Unmarshal(ln.Data, &r) != nil || r.IsSidechain {
-				continue
+			scanSummaryLine(ln.Data, &info)
+		}
+		if info.Empty && st.Size() > listHeadBytes {
+			offset := int64(0)
+			if len(head) > 0 && head[len(head)-1] == '\n' {
+				offset = int64(len(head))
 			}
-			if info.Cwd == "" && r.Cwd != "" {
-				info.Cwd = r.Cwd
-			}
-			switch r.Type {
-			case "assistant":
-				info.Empty = false
-			case "user":
-				if r.IsMeta || info.Title != "" {
-					continue
-				}
-				var m message
-				if json.Unmarshal(r.Message, &m) != nil {
-					continue
-				}
-				if t := contentText(m.Content); strings.TrimSpace(t) != "" && !isCommandNoise(t) {
-					info.Title = ir.FirstLine(t, 60)
-					info.Empty = false
-				}
-			}
+			scanRemaining(p, offset, &info)
 		}
 		out = append(out, info)
 	}
 	return adapter.ApplyFilter(out, f), nil
+}
+
+func scanSummaryLine(data []byte, info *adapter.SessionInfo) {
+	var r record
+	if json.Unmarshal(data, &r) != nil || r.IsSidechain {
+		return
+	}
+	if info.Cwd == "" && r.Cwd != "" {
+		info.Cwd = r.Cwd
+	}
+	switch r.Type {
+	case "assistant":
+		info.Empty = false
+	case "user":
+		if r.IsMeta || info.Title != "" {
+			return
+		}
+		var m message
+		if json.Unmarshal(r.Message, &m) != nil {
+			return
+		}
+		if t := contentText(m.Content); strings.TrimSpace(t) != "" && !isCommandNoise(t) {
+			info.Title = ir.FirstLine(t, 60)
+			info.Empty = false
+		}
+	}
+}
+
+func scanRemaining(path string, offset int64, info *adapter.SessionInfo) {
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	if offset > 0 {
+		if _, err := f.Seek(offset, io.SeekStart); err != nil {
+			return
+		}
+	}
+	r := bufio.NewReaderSize(f, 64<<10)
+	for {
+		line, err := readBoundedLine(r, listMaxLineBytes)
+		if len(line) > 0 {
+			scanSummaryLine(line, info)
+			if !info.Empty && info.Cwd != "" && info.Title != "" {
+				return
+			}
+		}
+		if err != nil {
+			return
+		}
+	}
+}
+
+func readBoundedLine(r *bufio.Reader, max int) ([]byte, error) {
+	var out []byte
+	oversized := false
+	for {
+		chunk, err := r.ReadSlice('\n')
+		if !oversized {
+			if len(out)+len(chunk) > max {
+				oversized = true
+				out = nil
+			} else {
+				out = append(out, chunk...)
+			}
+		}
+		if err == nil || errors.Is(err, io.EOF) {
+			if oversized {
+				return nil, err
+			}
+			return bytes.TrimRight(out, "\r\n"), err
+		}
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return nil, err
+	}
 }
 
 func (a *Adapter) Preflight(adapter.WriteOptions) error {

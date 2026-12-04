@@ -100,10 +100,7 @@ func Migrate(reg *registry.Registry, src adapter.Adapter, info adapter.SessionIn
 	if s.SourceID != "" {
 		res.Source.ID = s.SourceID // file-path references carry a file name, not the session ID
 	}
-	if raw, err := os.ReadFile(info.Path); err == nil {
-		sum := sha256.Sum256(raw)
-		res.SourceSHA256 = hex.EncodeToString(sum[:])
-	}
+	res.SourceSHA256 = fileSHA256(info.Path, true)
 	mode := opt.Mode
 	if mode != "" && mode != ModeNative && mode != ModeHandoff {
 		return res, fmt.Errorf("%w: --mode %q (want native or handoff)", errs.ErrUsage, mode)
@@ -137,12 +134,6 @@ func Migrate(reg *registry.Registry, src adapter.Adapter, info adapter.SessionIn
 			return res, fmt.Errorf("write %s session: %w", dst.Name(), err)
 		}
 		res.ID, res.Path, res.ResumeHint = wr.ID, wr.Path, wr.ResumeHint
-		if !opt.DryRun {
-			if raw, err := os.ReadFile(wr.Path); err == nil {
-				sum := sha256.Sum256(raw)
-				res.TargetSHA256 = hex.EncodeToString(sum[:])
-			}
-		}
 	} else {
 		path, err := writeHandoff(p, res.MigrationID, opt)
 		if err != nil {
@@ -150,6 +141,9 @@ func Migrate(reg *registry.Registry, src adapter.Adapter, info adapter.SessionIn
 		}
 		res.Path = path
 		res.ResumeHint = handoffHint(dst.Name(), firstNonEmpty(opt.Cwd, p.Cwd), path)
+	}
+	if !opt.DryRun && res.Path != "" {
+		res.TargetSHA256 = fileSHA256(res.Path, false)
 	}
 	if !opt.DryRun {
 		if res.Manifest, err = writeManifest(res); err != nil {
@@ -254,6 +248,23 @@ func Export(src adapter.Adapter, info adapter.SessionInfo, format string, budget
 		return nil, err
 	}
 	return []byte(handoff.Render(p, budget)), nil
+}
+
+func fileSHA256(path string, stable bool) string {
+	var (
+		raw []byte
+		err error
+	)
+	if stable {
+		raw, err = fsx.ReadStable(path)
+	} else {
+		raw, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
 }
 
 func firstNonEmpty(vals ...string) string {

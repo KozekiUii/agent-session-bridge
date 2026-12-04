@@ -24,7 +24,11 @@ func Render(s *ir.Session, budget int) string {
 			blocks = append(blocks, b)
 		}
 	}
-	return head + fit(blocks, budget-runes(head))
+	bodyBudget := budget - runes(head)
+	if bodyBudget < 0 {
+		bodyBudget = 0
+	}
+	return head + fit(blocks, bodyBudget)
 }
 
 func header(s *ir.Session) string {

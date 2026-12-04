@@ -97,3 +97,26 @@ func TestInteractivePicker(t *testing.T) {
 		t.Fatalf("out = %s", out.String())
 	}
 }
+
+func TestMigrateFilePathPrintsRealSessionID(t *testing.T) {
+	var out, errOut bytes.Buffer
+	h := homeArgs(t, `D:\work\calc`)
+	// Locate the copied codex rollout file from h (--home codex=<dir>).
+	var codexHome string
+	for i := 0; i < len(h)-1; i++ {
+		if h[i] == "--home" && strings.HasPrefix(h[i+1], "codex=") {
+			codexHome = strings.TrimPrefix(h[i+1], "codex=")
+		}
+	}
+	rollout := filepath.Join(codexHome, "sessions", "2026", "12", "01", "rollout-2026-12-01T10-00-00-01900000-0000-7000-8000-000000000002.jsonl")
+	args := append([]string{"migrate", rollout, "--to", "claude", "--dry-run"}, h...)
+	if code := run(args, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d err=%s", code, errOut.String())
+	}
+	if strings.Contains(out.String(), "codex:rollout-") {
+		t.Fatalf("printed filename instead of session ID:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "codex:01900000-0000-7000-8000-000000000002") {
+		t.Fatalf("missing real session ID in output:\n%s", out.String())
+	}
+}

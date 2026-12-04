@@ -39,3 +39,13 @@ func TestRenderRespectsBudget(t *testing.T) {
 		t.Fatalf("rendered %d runes, budget 5000", n)
 	}
 }
+
+func TestRenderTinyBudgetNeverPrintsNegative(t *testing.T) {
+	md := Render(session(5), 10)
+	if strings.Contains(md, "to fit the -") {
+		t.Fatalf("rendered negative budget marker:\n%s", md)
+	}
+	if !strings.Contains(md, "earlier entries omitted") {
+		t.Fatalf("expected omission marker:\n%s", md)
+	}
+}

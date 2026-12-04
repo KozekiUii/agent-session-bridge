@@ -73,3 +73,24 @@ func TestCheck(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestRepairAvoidsExistingDupName(t *testing.T) {
+	in := []ir.Event{
+		user("u"),
+		call("a_dup1"), result("a_dup1"),
+		call("a"), result("a"),
+		call("a"), result("a"),
+	}
+	l := ir.Losses{}
+	got := Repair(in, l)
+	if err := Check(got); err != nil {
+		t.Fatalf("Check failed: %v (got=%q)", err, kinds(got))
+	}
+	want := "user C:a_dup1 R:a_dup1 C:a R:a C:a_dup2 R:a_dup2"
+	if kinds(got) != want {
+		t.Fatalf("got %q want %q", kinds(got), want)
+	}
+	if l["duplicate_id"] != 1 {
+		t.Fatalf("losses = %s", l)
+	}
+}

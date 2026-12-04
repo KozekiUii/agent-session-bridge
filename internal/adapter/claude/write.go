@@ -21,9 +21,13 @@ func (a *Adapter) Write(s *ir.Session, opt adapter.WriteOptions) (adapter.WriteR
 	if cwd == "" {
 		return adapter.WriteResult{}, fmt.Errorf("%w: claude target needs a working directory; pass --cwd", errs.ErrUsage)
 	}
+	now := opt.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
 	id := ids.UUIDv4()
 	path := filepath.Join(a.projectsDir(), EncodeDir(cwd), id+".jsonl")
-	data, err := render(s, id, cwd, opt.Now)
+	data, err := render(s, id, cwd, now)
 	if err != nil {
 		return adapter.WriteResult{}, err
 	}

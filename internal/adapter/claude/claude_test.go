@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -155,5 +156,49 @@ func TestTaskNotificationIgnored(t *testing.T) {
 	}
 	if s.DisplayTitle() != "Real prompt" || s.Losses["ignored:command"] != 1 {
 		t.Fatalf("title=%q losses=%s", s.DisplayTitle(), s.Losses)
+	}
+}
+
+func TestListFindsMessagesBeyondHeadWindow(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "projects", "D--work-calc")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var b strings.Builder
+	padLine := fmt.Sprintf(`{"type":"attachment","uuid":"att","payload":"%s"}`+"\n", strings.Repeat("x", 4000))
+	for b.Len() < 540<<10 {
+		b.WriteString(padLine)
+	}
+	b.WriteString(`{"type":"user","uuid":"u1","parentUuid":null,"isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:00.000Z","message":{"role":"user","content":"Late user message"}}` + "\n")
+	b.WriteString(`{"type":"assistant","uuid":"a1","parentUuid":"u1","isSidechain":false,"cwd":"D:\\work\\calc","timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"assistant","model":"claude-test","content":[{"type":"text","text":"Late reply"}]}}` + "\n")
+	p := filepath.Join(dir, fixtureID+".jsonl")
+	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := New(home).List(adapter.ListFilter{})
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v, err = %v", list, err)
+	}
+	if list[0].Empty || list[0].Cwd != `D:\work\calc` || list[0].Title != "Late user message" {
+		t.Fatalf("info = %+v", list[0])
+	}
+}
+
+func TestWriteZeroNowFallsBackToCurrentTime(t *testing.T) {
+	s := ir.NewSession("claude", "src")
+	s.Cwd = `D:\work\calc`
+	s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleUser, Text: "Hello"})
+	dst := New(t.TempDir())
+	res, err := dst.Write(s, adapter.WriteOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	back, err := dst.Read(res.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.CreatedAt.Year() < 2020 {
+		t.Fatalf("CreatedAt = %v, want >= 2020", back.CreatedAt)
 	}
 }
