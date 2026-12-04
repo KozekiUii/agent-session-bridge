@@ -27,9 +27,11 @@ func copyFile(t *testing.T, src, dst string) {
 func homes(t *testing.T) map[string]string {
 	root := t.TempDir()
 	h := map[string]string{
-		"claude": filepath.Join(root, "claude"),
-		"codex":  filepath.Join(root, "codex"),
-		"pi":     filepath.Join(root, "pi"),
+		"claude":      filepath.Join(root, "claude"),
+		"codex":       filepath.Join(root, "codex"),
+		"pi":          filepath.Join(root, "pi"),
+		"agy-desktop": filepath.Join(root, "agy-desktop"),
+		"agy-cli":     filepath.Join(root, "agy-cli"),
 	}
 	copyFile(t, "../adapter/claude/testdata/basic.jsonl",
 		filepath.Join(h["claude"], "projects", "D--work-calc", "11111111-1111-4111-8111-111111111111.jsonl"))
@@ -50,8 +52,15 @@ func TestResolveHomesPrecedence(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 	got, _ = ResolveHomes(nil, func(string) string { return "" }, `C:\Users\u`)
-	if got["pi"] != filepath.Join(`C:\Users\u`, ".pi", "agent") {
-		t.Fatalf("default pi home = %s", got["pi"])
+	if got["pi"] != filepath.Join(`C:\Users\u`, ".pi", "agent") ||
+		got["agy-desktop"] != filepath.Join(`C:\Users\u`, ".gemini", "antigravity") ||
+		got["agy-cli"] != filepath.Join(`C:\Users\u`, ".gemini", "antigravity-cli") {
+		t.Fatalf("default homes = %v", got)
+	}
+	envAgy := map[string]string{"ASB_AGY_DESKTOP_HOME": `X:\desk`, "ASB_AGY_CLI_HOME": `X:\cli`}
+	gotAgy, err := ResolveHomes(nil, func(k string) string { return envAgy[k] }, `C:\Users\u`)
+	if err != nil || gotAgy["agy-desktop"] != `X:\desk` || gotAgy["agy-cli"] != `X:\cli` {
+		t.Fatalf("agy env override = %v, %v", gotAgy, err)
 	}
 	if _, err := ResolveHomes(map[string]string{"nope": "x"}, func(string) string { return "" }, "u"); !errors.Is(err, errs.ErrUsage) {
 		t.Fatalf("unknown --home key accepted: %v", err)
@@ -114,5 +123,26 @@ func TestSniffCodexZst(t *testing.T) {
 	a, info, err := r.Find(p, "")
 	if err != nil || a.Name() != "codex" || info.Path != p {
 		t.Fatalf("Find(.jsonl.zst) = %v %+v %v", a, info, err)
+	}
+}
+
+func TestSniffAntigravitySQLite(t *testing.T) {
+	root := t.TempDir()
+	deskDB := filepath.Join(root, "antigravity", "conversations", "desk-1.db")
+	cliDB := filepath.Join(root, "antigravity-cli", "conversations", "cli-1.db")
+	magic := append([]byte("SQLite format 3\x00"), make([]byte, 84)...)
+	for _, p := range []string{deskDB, cliDB} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, magic, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tool, err := Sniff(deskDB); err != nil || tool != "agy-desktop" {
+		t.Fatalf("Sniff(desk) = %q, %v", tool, err)
+	}
+	if tool, err := Sniff(cliDB); err != nil || tool != "agy-cli" {
+		t.Fatalf("Sniff(cli) = %q, %v", tool, err)
 	}
 }

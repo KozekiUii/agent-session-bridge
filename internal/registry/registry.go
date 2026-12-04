@@ -9,23 +9,27 @@ import (
 	"strings"
 
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter"
+	"github.com/KozekiUii/agent-session-bridge/internal/adapter/agy"
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter/claude"
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter/codex"
 	"github.com/KozekiUii/agent-session-bridge/internal/adapter/pi"
 	"github.com/KozekiUii/agent-session-bridge/internal/errs"
 	"github.com/KozekiUii/agent-session-bridge/internal/fsx"
+	"github.com/KozekiUii/agent-session-bridge/internal/sqlitex"
 )
 
 // Names lists endpoints in display order.
-var Names = []string{claude.Name, codex.Name, pi.Name}
+var Names = []string{claude.Name, codex.Name, pi.Name, agy.NameDesktop, agy.NameCLI}
 
 type Registry struct{ adapters map[string]adapter.Adapter }
 
 func New(homes map[string]string) *Registry {
 	return &Registry{adapters: map[string]adapter.Adapter{
-		claude.Name: claude.New(homes[claude.Name]),
-		codex.Name:  codex.New(homes[codex.Name]),
-		pi.Name:     pi.New(homes[pi.Name]),
+		claude.Name:     claude.New(homes[claude.Name]),
+		codex.Name:      codex.New(homes[codex.Name]),
+		pi.Name:         pi.New(homes[pi.Name]),
+		agy.NameDesktop: agy.NewDesktop(homes[agy.NameDesktop]),
+		agy.NameCLI:     agy.NewCLI(homes[agy.NameCLI]),
 	}}
 }
 
@@ -54,9 +58,11 @@ func ResolveHomes(flags map[string]string, getenv func(string) string, userHome 
 	}
 	native := map[string]string{claude.Name: "CLAUDE_CONFIG_DIR", codex.Name: "CODEX_HOME"}
 	defaults := map[string]string{
-		claude.Name: filepath.Join(userHome, ".claude"),
-		codex.Name:  filepath.Join(userHome, ".codex"),
-		pi.Name:     filepath.Join(userHome, ".pi", "agent"),
+		claude.Name:     filepath.Join(userHome, ".claude"),
+		codex.Name:      filepath.Join(userHome, ".codex"),
+		pi.Name:         filepath.Join(userHome, ".pi", "agent"),
+		agy.NameDesktop: filepath.Join(userHome, ".gemini", "antigravity"),
+		agy.NameCLI:     filepath.Join(userHome, ".gemini", "antigravity-cli"),
 	}
 	out := map[string]string{}
 	for _, n := range Names {
@@ -99,6 +105,7 @@ func (r *Registry) Find(ref, from string) (adapter.Adapter, adapter.SessionInfo,
 		id := filepath.Base(ref)
 		id = strings.TrimSuffix(id, ".jsonl.zst")
 		id = strings.TrimSuffix(id, ".jsonl")
+		id = strings.TrimSuffix(id, ".db")
 		return a, adapter.SessionInfo{Tool: tool, ID: id, Path: ref, UpdatedAt: st.ModTime()}, nil
 	}
 	id := ref
@@ -176,8 +183,15 @@ func (r *Registry) Latest(from, cwd string) (adapter.Adapter, adapter.SessionInf
 	return best.a, best.s, nil
 }
 
-// Sniff identifies which tool wrote a session file from its first record.
+// Sniff identifies which tool wrote a session file from its magic bytes or first record.
 func Sniff(path string) (string, error) {
+	if sqlitex.IsSQLiteFile(path) {
+		norm := strings.ToLower(filepath.ToSlash(path))
+		if strings.Contains(norm, "/antigravity-cli/") {
+			return agy.NameCLI, nil
+		}
+		return agy.NameDesktop, nil
+	}
 	var (
 		first []byte
 		err   error

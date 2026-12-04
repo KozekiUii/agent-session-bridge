@@ -1,14 +1,18 @@
 package app
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/KozekiUii/agent-session-bridge/internal/errs"
 	"github.com/KozekiUii/agent-session-bridge/internal/ir"
+	"github.com/KozekiUii/agent-session-bridge/internal/pbwire"
 	"github.com/KozekiUii/agent-session-bridge/internal/registry"
+	_ "modernc.org/sqlite"
 )
 
 var fixtures = map[string][2]string{ // tool -> {fixture, relative destination inside home}
@@ -35,7 +39,70 @@ func setup(t *testing.T) (*registry.Registry, map[string]string) {
 			t.Fatal(err)
 		}
 	}
+	homes["agy-desktop"] = filepath.Join(root, "agy-desktop")
+	homes["agy-cli"] = filepath.Join(root, "agy-cli")
+	writeAgyFixture(t, homes["agy-desktop"], "22222222-2222-4222-8222-222222222222", 1)
+	writeAgyFixture(t, homes["agy-cli"], "33333333-3333-4333-8333-333333333333", 17)
 	return registry.New(homes), homes
+}
+
+func writeAgyFixture(t *testing.T, home, id string, source int) {
+	t.Helper()
+	p := filepath.Join(home, "conversations", id+".db")
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, q := range []string{
+		`PRAGMA user_version=1;`,
+		`CREATE TABLE trajectory_meta (trajectory_id TEXT PRIMARY KEY, cascade_id TEXT, trajectory_type INTEGER, source INTEGER);`,
+		`CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, metadata BLOB, step_payload BLOB, step_format INTEGER NOT NULL DEFAULT 0);`,
+		`CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	var mainBlob []byte
+	mainBlob = pbwire.AppendTimestamp(mainBlob, 2, t0)
+	mainBlob = pbwire.AppendString(mainBlob, 7, `file:///D:/work/calc`)
+	if _, err := db.Exec(`INSERT INTO trajectory_meta VALUES (?, ?, 4, ?)`, "traj-"+id, id, source); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO trajectory_metadata_blob VALUES ('main', ?)`, mainBlob); err != nil {
+		t.Fatal(err)
+	}
+	mkStep := func(st int, ts time.Time, linked, body []byte, bodyField uint32) []byte {
+		meta := pbwire.AppendTimestamp(nil, 1, ts)
+		if len(linked) > 0 {
+			meta = pbwire.AppendMessage(meta, 4, linked)
+		}
+		var b []byte
+		b = pbwire.AppendVarint(b, 1, uint64(st))
+		b = pbwire.AppendVarint(b, 4, 3)
+		b = pbwire.AppendMessage(b, 5, meta)
+		b = pbwire.AppendMessage(b, bodyField, body)
+		return b
+	}
+	tc := pbwire.AppendString(pbwire.AppendString(pbwire.AppendString(nil, 1, "tc_1"), 2, "Bash"), 3, `{"command":"go test ./..."}`)
+	s0 := mkStep(14, t0, nil, pbwire.AppendString(nil, 2, "Fix the failing test in calc.go"), 19)
+	s1Body := pbwire.AppendMessage(pbwire.AppendString(nil, 1, "Let me run the tests."), 7, tc)
+	s1 := mkStep(15, t0.Add(time.Second), nil, s1Body, 20)
+	s2 := mkStep(132, t0.Add(2*time.Second), tc, pbwire.AppendMessage(nil, 2, pbwire.AppendString(nil, 1, "FAIL: TestAdd")), 140)
+	s3 := mkStep(15, t0.Add(3*time.Second), nil, pbwire.AppendString(nil, 1, "Fixed."), 20)
+	for i, step := range []struct {
+		st int
+		b  []byte
+	}{{14, s0}, {15, s1}, {132, s2}, {15, s3}} {
+		if _, err := db.Exec(`INSERT INTO steps (idx, step_type, status, step_payload, step_format) VALUES (?, ?, 3, ?, 0)`, i, step.st, step.b); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func toolSession() *ir.Session {

@@ -20,7 +20,7 @@ import (
 	"github.com/KozekiUii/agent-session-bridge/internal/registry"
 )
 
-const usageText = `asb - migrate coding-agent sessions between Claude Code, Codex and Pi
+const usageText = `asb - migrate coding-agent sessions between Claude Code, Codex, Pi and Antigravity
 
 Usage:
   asb list    [--from <tool>] [--cwd <dir> | --all] [--include-empty] [--limit N] [--json]
@@ -32,7 +32,7 @@ Usage:
   asb version
 
 Sessions: <tool>:<id>, a unique id prefix, or a session file path.
-Tools: claude, codex, pi.  Every command accepts --home <tool>=<dir> (repeatable).
+Tools: claude, codex, pi, agy-desktop, agy-cli.  Every command accepts --home <tool>=<dir> (repeatable).
 `
 
 type env struct {

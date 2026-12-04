@@ -1,9 +1,12 @@
 package app
 
 import (
+	"errors"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/KozekiUii/agent-session-bridge/internal/errs"
 	"github.com/KozekiUii/agent-session-bridge/internal/ir"
 	"github.com/KozekiUii/agent-session-bridge/internal/registry"
 )
@@ -45,6 +48,32 @@ func TestRouteMatrix(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if strings.HasPrefix(to, "agy-") {
+					if res.Mode != ModeHandoff || res.FallbackReason != "" || res.TargetSHA256 == "" {
+						t.Fatalf("agy target must default to handoff cleanly: %+v", res)
+					}
+					mdBytes, err := os.ReadFile(res.Path)
+					if err != nil {
+						t.Fatalf("read handoff %s: %v", res.Path, err)
+					}
+					md := string(mdBytes)
+					if !strings.Contains(md, "# Session handoff") ||
+						!strings.Contains(md, "Fix the failing test in calc.go") ||
+						!strings.Contains(md, "wait for the user's next instruction") {
+						t.Fatalf("handoff content incomplete:\n%s", md)
+					}
+					last := orig.Events[len(orig.Events)-1]
+					if last.Kind == ir.KindMessage && !strings.Contains(md, last.Text) {
+						t.Fatalf("last message %q missing in handoff", last.Text)
+					}
+					if _, err := Migrate(reg, src, info, Options{To: to, Mode: ModeNative}); !errors.Is(err, errs.ErrUnsupported) {
+						t.Fatalf("explicit native for %s err = %v, want ErrUnsupported", to, err)
+					}
+					return
+				}
+				if res.Mode != ModeNative {
+					t.Fatalf("expected native mode for %s, got %s", to, res.Mode)
+				}
 				dst, _ := reg.Get(to)
 				back, err := dst.Read(res.Path)
 				if err != nil {
@@ -76,7 +105,11 @@ func fixtureID(tool string) string {
 		return "11111111-1111-4111-8111-111111111111"
 	case "codex":
 		return "01900000-0000-7000-8000-000000000002"
-	default:
+	case "pi":
 		return "01900000-0000-7000-8000-0000000000aa"
+	case "agy-desktop":
+		return "22222222-2222-4222-8222-222222222222"
+	default:
+		return "33333333-3333-4333-8333-333333333333"
 	}
 }

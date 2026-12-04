@@ -46,6 +46,10 @@ func homeArgs(t *testing.T, cwd string) []string {
 		os.WriteFile(dst, data, 0o600)
 		args = append(args, "--home", tool+"="+filepath.Join(root, tool))
 	}
+	args = append(args,
+		"--home", "agy-desktop="+filepath.Join(root, "agy-desktop"),
+		"--home", "agy-cli="+filepath.Join(root, "agy-cli"),
+	)
 	return args
 }
 
@@ -118,5 +122,21 @@ func TestMigrateFilePathPrintsRealSessionID(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "codex:01900000-0000-7000-8000-000000000002") {
 		t.Fatalf("missing real session ID in output:\n%s", out.String())
+	}
+}
+
+func TestDoctorShowsFiveEndpoints(t *testing.T) {
+	var out, errOut bytes.Buffer
+	args := append([]string{"doctor", "--json"}, homeArgs(t, `D:\work\calc`)...)
+	if code := run(args, &out, &errOut); code != 0 {
+		t.Fatalf("code=%d err=%s", code, errOut.String())
+	}
+	var payload struct {
+		Tools []struct {
+			Tool string `json:"tool"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &payload); err != nil || len(payload.Tools) != 5 {
+		t.Fatalf("doctor json = %s (%v)", out.String(), err)
 	}
 }
