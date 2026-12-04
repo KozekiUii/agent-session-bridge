@@ -44,6 +44,33 @@ func TestParseWorkspaceURIs(t *testing.T) {
 	}
 }
 
+func TestPathToFileURIRoundTrip(t *testing.T) {
+	cases := []struct {
+		in      string
+		wantURI string
+		wantOut string
+	}{
+		{`D:\work\calc`, `file:///D:/work/calc`, `D:\work\calc`},
+		{`d:\Workspace\AGY\会话迁移项目`, `file:///d:/Workspace/AGY/%E4%BC%9A%E8%AF%9D%E8%BF%81%E7%A7%BB%E9%A1%B9%E7%9B%AE`, `d:\Workspace\AGY\会话迁移项目`},
+		{`C:\my project\foo #1`, `file:///C:/my%20project/foo%20%231`, `C:\my project\foo #1`},
+		{`C:\`, `file:///C:/`, `C:\`},
+		{`\\fileserver\share\repo`, `file://fileserver/share/repo`, `\\fileserver\share\repo`},
+		{`/home/u/proj`, `file:///home/u/proj`, `/home/u/proj`},
+	}
+	for _, c := range cases {
+		uri := PathToFileURI(c.in)
+		if uri != c.wantURI {
+			t.Errorf("PathToFileURI(%q) = %q, want %q", c.in, uri, c.wantURI)
+		}
+		if back := FileURIToPath(uri); back != c.wantOut {
+			t.Errorf("round-trip FileURIToPath(%q) = %q, want %q", uri, back, c.wantOut)
+		}
+	}
+	if PathToFileURI("") != "" {
+		t.Fatal("empty path should return empty URI")
+	}
+}
+
 func buildStepPayload(stepType, status int, ts time.Time, linkedCall []byte, bodyField uint32, body []byte) []byte {
 	var meta []byte
 	meta = pbwire.AppendTimestamp(meta, 1, ts)

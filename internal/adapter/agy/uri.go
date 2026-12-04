@@ -44,6 +44,43 @@ func FileURIToPath(uri string) string {
 	return p
 }
 
+// PathToFileURI converts a local Windows, UNC, or POSIX path into a file:// URI
+// suitable for Antigravity trajectory_metadata_blob and conversation_summaries.
+func PathToFileURI(localPath string) string {
+	p := strings.TrimSpace(localPath)
+	if p == "" {
+		return ""
+	}
+	if strings.HasPrefix(p, `\\`) {
+		rest := strings.ReplaceAll(p[2:], `\`, "/")
+		host, pathPart, _ := strings.Cut(rest, "/")
+		if host == "" {
+			return ""
+		}
+		pathPart = strings.TrimRight(pathPart, "/")
+		u := url.URL{Scheme: "file", Host: host, Path: "/" + pathPart}
+		return u.String()
+	}
+	if len(p) >= 2 && isASCIIAlpha(p[0]) && p[1] == ':' {
+		slash := strings.ReplaceAll(p, `\`, "/")
+		if len(slash) == 2 {
+			slash += "/"
+		} else if len(slash) > 3 {
+			slash = strings.TrimRight(slash, "/")
+		}
+		u := url.URL{Scheme: "file", Path: "/" + slash}
+		return u.String()
+	}
+	if strings.HasPrefix(p, "/") {
+		if len(p) > 1 {
+			p = strings.TrimRight(p, "/")
+		}
+		u := url.URL{Scheme: "file", Path: p}
+		return u.String()
+	}
+	return ""
+}
+
 // ParseWorkspaceURIs parses a JSON array of workspace URIs (from
 // conversation_summaries.workspace_uris) and returns the first valid file path.
 func ParseWorkspaceURIs(raw string) string {
