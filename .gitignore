@@ -1,0 +1,5 @@
+/dist/
+/asb.exe
+/asb
+*.test
+coverage.out
