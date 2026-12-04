@@ -1,0 +1,82 @@
+package app
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/KozekiUii/agent-session-bridge/internal/ir"
+	"github.com/KozekiUii/agent-session-bridge/internal/registry"
+)
+
+func messageTexts(s *ir.Session) string {
+	var b []string
+	for _, e := range s.Events {
+		if e.Kind == ir.KindMessage {
+			b = append(b, e.Text)
+		}
+	}
+	return strings.Join(b, "\n")
+}
+
+func countKind(s *ir.Session, k ir.Kind) int {
+	n := 0
+	for _, e := range s.Events {
+		if e.Kind == k {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRouteMatrix(t *testing.T) {
+	for _, from := range registry.Names {
+		for _, to := range registry.Names {
+			t.Run(from+"->"+to, func(t *testing.T) {
+				reg, _ := setup(t)
+				src, info, err := reg.Find(from+":"+strings.SplitN(fixtureID(from), "-", 2)[0], "")
+				if err != nil {
+					t.Fatal(err)
+				}
+				orig, err := src.Read(info.Path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res, err := Migrate(reg, src, info, Options{To: to})
+				if err != nil {
+					t.Fatal(err)
+				}
+				dst, _ := reg.Get(to)
+				back, err := dst.Read(res.Path)
+				if err != nil {
+					t.Fatalf("read back: %v", err)
+				}
+				got := messageTexts(back)
+				if !strings.Contains(got, "Fix the failing test in calc.go") {
+					t.Fatalf("first user message lost:\n%s", got)
+				}
+				last := orig.Events[len(orig.Events)-1]
+				if last.Kind == ir.KindMessage && !strings.Contains(got, last.Text) {
+					t.Fatalf("last message %q lost:\n%s", last.Text, got)
+				}
+				if from == to {
+					if countKind(back, ir.KindToolCall) != countKind(orig, ir.KindToolCall) {
+						t.Fatalf("same-format must preserve tool calls")
+					}
+				} else if countKind(back, ir.KindToolCall) != 0 {
+					t.Fatalf("cross-format must render tools as text")
+				}
+			})
+		}
+	}
+}
+
+func fixtureID(tool string) string {
+	switch tool {
+	case "claude":
+		return "11111111-1111-4111-8111-111111111111"
+	case "codex":
+		return "01900000-0000-7000-8000-000000000002"
+	default:
+		return "01900000-0000-7000-8000-0000000000aa"
+	}
+}
