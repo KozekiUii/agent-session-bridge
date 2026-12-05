@@ -94,6 +94,31 @@ func PathToFileURI(localPath string) string {
 	return ""
 }
 
+// DesktopFileURI formats localPath using Antigravity Desktop / VS Code's
+// canonical file URI style for Windows drive paths (lowercase drive letter
+// with percent-encoded colon, e.g. file:///e%3A/Study/%E7%A7%91%E7%A0%94).
+// UNC and POSIX paths match PathToFileURI.
+func DesktopFileURI(localPath string) string {
+	uri := PathToFileURI(localPath)
+	if len(uri) >= 10 && strings.HasPrefix(uri, "file:///") && isASCIIAlpha(uri[8]) && uri[9] == ':' {
+		drive := strings.ToLower(uri[8:9])
+		return "file:///" + drive + "%3A" + uri[10:]
+	}
+	return uri
+}
+
+// RawWorkspaceURI formats localPath using lowercase Windows drive letters with
+// an unencoded colon (e.g. file:///e:/Study/%E7%A7%91%E7%A0%94), matching
+// Antigravity Desktop's trajectory_metadata_blob f1.f1 workspace entry.
+func RawWorkspaceURI(localPath string) string {
+	uri := PathToFileURI(localPath)
+	if len(uri) >= 10 && strings.HasPrefix(uri, "file:///") && isASCIIAlpha(uri[8]) && uri[9] == ':' {
+		drive := strings.ToLower(uri[8:9])
+		return "file:///" + drive + ":" + uri[10:]
+	}
+	return uri
+}
+
 // ParseWorkspaceURIs parses a JSON array of workspace URIs (from
 // conversation_summaries.workspace_uris) and returns the first valid file path.
 func ParseWorkspaceURIs(raw string) string {

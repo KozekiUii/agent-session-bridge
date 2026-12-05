@@ -3,6 +3,7 @@ package adapter
 
 import (
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -67,14 +68,55 @@ type Adapter interface {
 }
 
 func SameDir(a, b string) bool {
-	if a == "" || b == "" {
+	na, winA := normalizeDir(a)
+	nb, winB := normalizeDir(b)
+	if na == "" || nb == "" {
 		return false
 	}
-	ca, cb := filepath.Clean(a), filepath.Clean(b)
-	if runtime.GOOS == "windows" {
-		return strings.EqualFold(ca, cb)
+	if winA || winB {
+		return strings.EqualFold(na, nb)
 	}
-	return ca == cb
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(na, nb)
+	}
+	return na == nb
+}
+
+func normalizeDir(raw string) (string, bool) {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return "", false
+	}
+	if len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`) {
+		p = `\\` + p[8:]
+	} else if strings.HasPrefix(p, `\\?\`) {
+		p = p[4:]
+	}
+	if strings.HasPrefix(p, `\\`) {
+		slash := strings.ReplaceAll(p[2:], `\`, "/")
+		cleaned := path.Clean("/" + slash)
+		if cleaned == "/" {
+			return "", true
+		}
+		return `\\` + strings.ReplaceAll(cleaned[1:], "/", `\`), true
+	}
+	if len(p) >= 2 && isASCIIAlpha(p[0]) && p[1] == ':' {
+		drive := strings.ToLower(p[:2])
+		rest := strings.ReplaceAll(p[2:], `\`, "/")
+		if rest == "" || rest == "/" {
+			return drive + `\`, true
+		}
+		cleaned := path.Clean("/" + rest)
+		if cleaned == "/" {
+			return drive + `\`, true
+		}
+		return drive + strings.ReplaceAll(cleaned, "/", `\`), true
+	}
+	return filepath.Clean(p), false
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
 func DirExists(dir string) bool {

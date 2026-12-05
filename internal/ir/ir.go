@@ -13,6 +13,7 @@ type Kind string
 
 const (
 	KindMessage    Kind = "message"
+	KindThinking   Kind = "thinking"
 	KindToolCall   Kind = "tool_call"
 	KindToolResult Kind = "tool_result"
 	KindCompaction Kind = "compaction"
@@ -25,8 +26,10 @@ const (
 	RoleAssistant Role = "assistant"
 )
 
-// Event is one portable conversation item. Thinking, system prompts and
-// unknown records never become events; they are only counted in Losses.
+// Event is one portable conversation item. System prompts and unknown records
+// never become events; they are only counted in Losses. Readable thinking text
+// may be stored as KindThinking (never with opaque provider signatures) so
+// targets with native collapsible thought sections can preserve it.
 type Event struct {
 	Kind       Kind      `json:"kind"`
 	Role       Role      `json:"role,omitempty"`
@@ -126,6 +129,10 @@ func (s *Session) Validate() error {
 			}
 			if strings.TrimSpace(e.Text) == "" {
 				return bad("empty text")
+			}
+		case KindThinking:
+			if strings.TrimSpace(e.Text) == "" {
+				return bad("empty thinking")
 			}
 		case KindCompaction:
 			if strings.TrimSpace(e.Text) == "" {

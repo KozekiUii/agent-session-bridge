@@ -79,6 +79,8 @@ func render(s *ir.Session, id, cwd string, now time.Time) ([]byte, error) {
 			rec["type"] = "user"
 			rec["message"] = map[string]any{"role": "user", "content": []any{map[string]any{
 				"type": "tool_result", "tool_use_id": e.ToolCallID, "content": e.Text, "is_error": e.IsError}}}
+		case ir.KindThinking:
+			continue
 		default:
 			return nil, fmt.Errorf("claude writer: unexpected event kind %q at %d (app.Prepare must convert it)", e.Kind, i)
 		}

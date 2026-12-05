@@ -25,3 +25,29 @@ func TestApplyFilter(t *testing.T) {
 		t.Fatalf("include empty: %d", n)
 	}
 }
+
+func TestSameDirCrossPlatformAndExtendedPrefix(t *testing.T) {
+	yes := [][2]string{
+		{`E:\Study\科研`, `e:\Study\科研`},
+		{`E:\Study\科研\`, `e:/Study/科研`},
+		{`\\?\E:\Study\科研`, `e:\Study\科研`},
+		{`\\?\UNC\server\share\repo`, `\\SERVER\share\repo\`},
+		{`C:\`, `c:/`},
+		{`/home/u/proj/`, `/home/u/proj`},
+	}
+	for _, c := range yes {
+		if !SameDir(c[0], c[1]) {
+			t.Errorf("SameDir(%q, %q) = false, want true", c[0], c[1])
+		}
+	}
+	no := [][2]string{
+		{`E:\Study\科研`, `D:\Workspace\AGY`},
+		{`\\server\share\a`, `\\server\share\b`},
+		{"", `E:\Study\科研`},
+	}
+	for _, c := range no {
+		if SameDir(c[0], c[1]) {
+			t.Errorf("SameDir(%q, %q) = true, want false", c[0], c[1])
+		}
+	}
+}

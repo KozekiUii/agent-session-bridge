@@ -162,6 +162,38 @@ func TestPrepare(t *testing.T) {
 	if _, err := Prepare(ir.NewSession("pi", "empty"), "codex"); !errors.Is(err, errs.ErrUnsupported) {
 		t.Fatalf("empty session err = %v", err)
 	}
+
+	// Antigravity target preserves thinking, compaction, and structured tool calls.
+	rich := ir.NewSession("pi", "rich")
+	rich.Add(ir.Event{Kind: ir.KindCompaction, Text: "earlier summary"})
+	rich.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleUser, Text: "hi"})
+	rich.Add(ir.Event{Kind: ir.KindThinking, Text: "step A"})
+	rich.Add(ir.Event{Kind: ir.KindThinking, Text: "step B"})
+	rich.Add(ir.Event{Kind: ir.KindToolCall, ToolCallID: "c1", ToolName: "powershell", ArgsJSON: `{"cmd":"ls"}`})
+	rich.Add(ir.Event{Kind: ir.KindToolResult, ToolCallID: "c1", ToolName: "powershell", Text: "ok"})
+	rich.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleAssistant, Text: "done"})
+	agyPrep, err := Prepare(rich, "agy-desktop")
+	if err != nil {
+		t.Fatalf("Prepare agy-desktop: %v", err)
+	}
+	if len(agyPrep.Events) != 6 ||
+		agyPrep.Events[0].Kind != ir.KindCompaction ||
+		agyPrep.Events[2].Kind != ir.KindThinking || agyPrep.Events[2].Text != "step A\n\nstep B" ||
+		agyPrep.Events[3].Kind != ir.KindToolCall || agyPrep.Events[4].Kind != ir.KindToolResult {
+		t.Fatalf("agy prepared events = %+v", agyPrep.Events)
+	}
+	if agyPrep.Losses["tool_as_text"] != 0 || agyPrep.Losses["thinking"] != 0 || agyPrep.Losses["compaction_as_text"] != 0 {
+		t.Fatalf("agy losses = %s", agyPrep.Losses)
+	}
+
+	// Non-Antigravity target drops thinking, textifies cross-format tools, and converts compactions.
+	claudePrep, err := Prepare(rich, "claude")
+	if err != nil {
+		t.Fatalf("Prepare claude: %v", err)
+	}
+	if claudePrep.Losses["thinking"] != 2 || claudePrep.Losses["tool_as_text"] != 1 || claudePrep.Losses["compaction_as_text"] != 1 {
+		t.Fatalf("claude losses = %s", claudePrep.Losses)
+	}
 }
 
 func TestMigrateNativeWritesSessionAndManifest(t *testing.T) {

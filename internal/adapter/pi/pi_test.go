@@ -40,6 +40,7 @@ func TestReadBasic(t *testing.T) {
 	}
 	want := []string{
 		"message|user|Fix the failing test in calc.go||||false",
+		"thinking||plan||||false",
 		"message|assistant|Let me run the tests.||||false",
 		`tool_call|||call_1|bash|{"command":"go test ./..."}|false`,
 		"tool_result||FAIL: TestAdd|call_1|bash||true",
@@ -51,7 +52,7 @@ func TestReadBasic(t *testing.T) {
 	if s.Title != "Calc fix" || s.Model != "model-x" || s.Cwd != `D:\work\calc` {
 		t.Fatalf("meta = %q %q %q", s.Title, s.Model, s.Cwd)
 	}
-	if s.Losses.String() != "ignored:model_change=1, ignored:session_info=1, ignored:system=1, thinking=1" {
+	if s.Losses.String() != "ignored:model_change=1, ignored:session_info=1, ignored:system=1" {
 		t.Fatalf("losses = %s", s.Losses)
 	}
 }
@@ -105,10 +106,60 @@ func TestWriteRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(summarize(back.Events), summarize(src.Events)) {
-		t.Fatalf("round trip mismatch:\n got %q\nwant %q", summarize(back.Events), summarize(src.Events))
+	var wantNoThink []ir.Event
+	for _, e := range src.Events {
+		if e.Kind != ir.KindThinking {
+			wantNoThink = append(wantNoThink, e)
+		}
+	}
+	if !reflect.DeepEqual(summarize(back.Events), summarize(wantNoThink)) {
+		t.Fatalf("round trip mismatch:\n got %q\nwant %q", summarize(back.Events), summarize(wantNoThink))
 	}
 	if back.Title != "Calc fix" {
 		t.Fatalf("title = %q", back.Title)
+	}
+}
+
+func TestReadAndListFilterInjectedSystemAndSkillPreamble(t *testing.T) {
+	data := []byte(strings.Join([]string{
+		`{"type":"session","version":3,"id":"01900000-0000-7000-8000-0000000000bb","timestamp":"2026-12-01T10:00:00.000Z","cwd":"E:\\Study\\科研"}`,
+		`{"type":"session_info","id":"s0","parentId":null,"timestamp":"2026-12-01T10:00:00.100Z","name":"Call the ` + "`Skill`" + ` tool with each of these ids before answering this request, in order: \"academic-paper\". Follow the loaded skill instructions."}`,
+		`{"type":"message","id":"m1","parentId":"s0","timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"assistant","content":[{"type":"text","text":"<skills_instructions>\n## Skills\n..."}]}}`,
+		`{"type":"message","id":"m2","parentId":"m1","timestamp":"2026-12-01T10:00:01.100Z","message":{"role":"assistant","content":[{"type":"text","text":"<tools>\nRemoved deferred tool namespaces"}]}}`,
+		`{"type":"message","id":"m3","parentId":"m2","timestamp":"2026-12-01T10:00:01.200Z","message":{"role":"assistant","content":[{"type":"text","text":"<codex_apps_client_time_context><timezone>Asia/Shanghai</timezone>"}]}}`,
+		`{"type":"message","id":"m4","parentId":"m3","timestamp":"2026-12-01T10:00:02.000Z","message":{"role":"user","content":[{"type":"text","text":"<codex_apps_client_time_context><timezone>Asia/Shanghai</timezone>"},{"type":"text","text":"Call the ` + "`Skill`" + ` tool with each of these ids before answering this request, in order: \"academic-paper\". Follow the loaded skill instructions.\n\n先使用这个skill对现在的文章进行润色"}]}}`,
+		`{"type":"message","id":"m5","parentId":"m4","timestamp":"2026-12-01T10:00:03.000Z","message":{"role":"assistant","content":[{"type":"thinking","thinking":"Inspecting thesis draft first."},{"type":"text","text":"# AGENTS.md\n\n这是我为你起草的项目规则。"}]}}`,
+	}, "\n") + "\n")
+
+	s, err := parse(data, "injected.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"message|user|先使用这个skill对现在的文章进行润色||||false",
+		"thinking||Inspecting thesis draft first.||||false",
+		"message|assistant|# AGENTS.md\n\n这是我为你起草的项目规则。||||false",
+	}
+	if got := summarize(s.Events); !reflect.DeepEqual(got, want) {
+		t.Fatalf("events:\n got %q\nwant %q", got, want)
+	}
+	if s.DisplayTitle() != "先使用这个skill对现在的文章进行润色" {
+		t.Fatalf("DisplayTitle = %q", s.DisplayTitle())
+	}
+	if s.Losses["ignored:injected_context"] != 5 {
+		t.Fatalf("losses = %s", s.Losses)
+	}
+
+	h := t.TempDir()
+	dir := filepath.Join(h, "sessions", EncodeDir(`E:\Study\科研`))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "2026-12-01T10-00-00-000Z_01900000-0000-7000-8000-0000000000bb.jsonl"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := New(h).List(adapter.ListFilter{})
+	if err != nil || len(list) != 1 || list[0].Title != "先使用这个skill对现在的文章进行润色" {
+		t.Fatalf("list = %+v, err = %v", list, err)
 	}
 }

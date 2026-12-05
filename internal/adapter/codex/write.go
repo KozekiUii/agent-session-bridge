@@ -89,6 +89,8 @@ func renderRollout(s *ir.Session, id, cwd string, now time.Time) ([]byte, error)
 		case ir.KindToolResult:
 			recs = append(recs, rec(t, "response_item", map[string]any{"type": "function_call_output",
 				"call_id": e.ToolCallID, "output": e.Text}))
+		case ir.KindThinking:
+			continue
 		default:
 			return nil, fmt.Errorf("codex writer: unexpected event kind %q at %d (app.Prepare must convert it)", e.Kind, i)
 		}

@@ -51,6 +51,7 @@ func TestReadBasic(t *testing.T) {
 	}
 	want := []string{
 		"message|user|Fix the failing test in calc.go||||false",
+		"thinking||private plan||||false",
 		"message|assistant|Let me run the tests.||||false",
 		`tool_call|||toolu_1|Bash|{"command":"go test ./..."}|false`,
 		"tool_result||FAIL: TestAdd|toolu_1|||true",
@@ -60,7 +61,7 @@ func TestReadBasic(t *testing.T) {
 	if got := summarize(s.Events); !reflect.DeepEqual(got, want) {
 		t.Fatalf("events:\n got %q\nwant %q", got, want)
 	}
-	if s.Losses.String() != "ignored:meta=1, ignored:system=1, thinking=1" {
+	if s.Losses.String() != "ignored:meta=1, ignored:system=1" {
 		t.Fatalf("losses = %s", s.Losses)
 	}
 	if s.Cwd != `D:\work\calc` || s.Model != "claude-test" || s.SourceID != fixtureID {
@@ -105,8 +106,14 @@ func TestWriteRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(summarize(back.Events), summarize(src.Events)) {
-		t.Fatalf("round trip mismatch:\n got %q\nwant %q", summarize(back.Events), summarize(src.Events))
+	var wantNoThink []ir.Event
+	for _, e := range src.Events {
+		if e.Kind != ir.KindThinking {
+			wantNoThink = append(wantNoThink, e)
+		}
+	}
+	if !reflect.DeepEqual(summarize(back.Events), summarize(wantNoThink)) {
+		t.Fatalf("round trip mismatch:\n got %q\nwant %q", summarize(back.Events), summarize(wantNoThink))
 	}
 	res2, err := dst.Write(src, opt)
 	if err != nil || res2.ID == res.ID {
@@ -200,5 +207,32 @@ func TestWriteZeroNowFallsBackToCurrentTime(t *testing.T) {
 	}
 	if back.CreatedAt.Year() < 2020 {
 		t.Fatalf("CreatedAt = %v, want >= 2020", back.CreatedAt)
+	}
+}
+
+func TestListSkipsCompactSummaryAndStripsSkillPreamble(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, "projects", "E--Study---")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data := []byte(strings.Join([]string{
+		`{"type":"user","uuid":"u0","parentUuid":null,"isSidechain":false,"isCompactSummary":true,"cwd":"E:\\Study\\科研","timestamp":"2026-12-01T10:00:00.000Z","message":{"role":"user","content":"This session is being continued from a previous conversation..."}}`,
+		`{"type":"user","uuid":"u1","parentUuid":"u0","isSidechain":false,"cwd":"E:\\Study\\科研","timestamp":"2026-12-01T10:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"<local-command-caveat>ignore</local-command-caveat>"},{"type":"text","text":"Call the ` + "`Skill`" + ` tool with each of these ids before answering this request, in order: \"docx\". Follow the loaded skill instructions.\n\n检查第三章公式"}]}}`,
+	}, "\n") + "\n")
+	p := filepath.Join(dir, fixtureID+".jsonl")
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	list, err := New(home).List(adapter.ListFilter{})
+	if err != nil || len(list) != 1 || list[0].Title != "检查第三章公式" {
+		t.Fatalf("list = %+v, err = %v", list, err)
+	}
+	s, err := New(home).Read(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Events) != 2 || s.Events[0].Kind != ir.KindCompaction || s.Events[1].Text != "检查第三章公式" || s.DisplayTitle() != "检查第三章公式" {
+		t.Fatalf("session = %+v", s.Events)
 	}
 }

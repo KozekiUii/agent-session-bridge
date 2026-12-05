@@ -77,6 +77,32 @@ func TestPathToFileURIRoundTrip(t *testing.T) {
 	}
 }
 
+func TestDesktopFileURIAndRawWorkspaceURI(t *testing.T) {
+	cases := []struct {
+		in      string
+		wantURI string
+		wantRaw string
+	}{
+		{`E:\Study\科研`, `file:///e%3A/Study/%E7%A7%91%E7%A0%94`, `file:///e:/Study/%E7%A7%91%E7%A0%94`},
+		{`D:\Workspace\AGY`, `file:///d%3A/Workspace/AGY`, `file:///d:/Workspace/AGY`},
+		{`C:\`, `file:///c%3A/`, `file:///c:/`},
+		{`/home/u/proj`, `file:///home/u/proj`, `file:///home/u/proj`},
+	}
+	for _, c := range cases {
+		gotURI := DesktopFileURI(c.in)
+		if gotURI != c.wantURI {
+			t.Errorf("DesktopFileURI(%q) = %q, want %q", c.in, gotURI, c.wantURI)
+		}
+		gotRaw := RawWorkspaceURI(c.in)
+		if gotRaw != c.wantRaw {
+			t.Errorf("RawWorkspaceURI(%q) = %q, want %q", c.in, gotRaw, c.wantRaw)
+		}
+		if back := FileURIToPath(gotURI); !strings.EqualFold(back, c.in) {
+			t.Errorf("round-trip FileURIToPath(%q) = %q, want %q", gotURI, back, c.in)
+		}
+	}
+}
+
 func buildStepPayload(stepType, status int, ts time.Time, linkedCall []byte, bodyField uint32, body []byte) []byte {
 	var meta []byte
 	meta = pbwire.AppendTimestamp(meta, 1, ts)
@@ -170,33 +196,31 @@ func TestDecodeStepsFullTrajectory(t *testing.T) {
 	if !s.CreatedAt.Equal(t0) {
 		t.Fatalf("created = %v, want %v", s.CreatedAt, t0)
 	}
-	if len(s.Events) != 6 {
-		t.Fatalf("events count = %d, want 6: %+v", len(s.Events), s.Events)
+	if len(s.Events) != 7 {
+		t.Fatalf("events count = %d, want 7: %+v", len(s.Events), s.Events)
 	}
 	if s.Events[0].Kind != ir.KindMessage || s.Events[0].Role != ir.RoleUser || s.Events[0].Text != "Fix the parser bug" {
 		t.Fatalf("e0 = %+v", s.Events[0])
 	}
-	if s.Events[1].Kind != ir.KindMessage || s.Events[1].Role != ir.RoleAssistant || s.Events[1].Text != "Running tests now." {
+	if s.Events[1].Kind != ir.KindThinking || s.Events[1].Text != secretThought {
 		t.Fatalf("e1 = %+v", s.Events[1])
 	}
-	if s.Events[2].Kind != ir.KindToolCall || s.Events[2].ToolCallID != "call_1" || s.Events[2].ToolName != "run_command" || s.Events[2].ArgsJSON != `{"cmd":"go test"}` {
+	if s.Events[2].Kind != ir.KindMessage || s.Events[2].Role != ir.RoleAssistant || s.Events[2].Text != "Running tests now." {
 		t.Fatalf("e2 = %+v", s.Events[2])
 	}
-	if s.Events[3].Kind != ir.KindToolCall || s.Events[3].ToolCallID != "call_2" || s.Events[3].ArgsJSON != `{}` {
+	if s.Events[3].Kind != ir.KindToolCall || s.Events[3].ToolCallID != "call_1" || s.Events[3].ToolName != "run_command" || s.Events[3].ArgsJSON != `{"cmd":"go test"}` {
 		t.Fatalf("e3 = %+v", s.Events[3])
 	}
-	if s.Events[4].Kind != ir.KindToolResult || s.Events[4].ToolCallID != "call_1" || s.Events[4].Text != "PASS ok" || s.Events[4].IsError {
+	if s.Events[4].Kind != ir.KindToolCall || s.Events[4].ToolCallID != "call_2" || s.Events[4].ArgsJSON != `{}` {
 		t.Fatalf("e4 = %+v", s.Events[4])
 	}
-	if s.Events[5].Kind != ir.KindToolResult || s.Events[5].ToolCallID != "call_2" || s.Events[5].Text != "permission denied" || !s.Events[5].IsError {
+	if s.Events[5].Kind != ir.KindToolResult || s.Events[5].ToolCallID != "call_1" || s.Events[5].Text != "PASS ok" || s.Events[5].IsError {
 		t.Fatalf("e5 = %+v", s.Events[5])
 	}
-	for _, e := range s.Events {
-		if strings.Contains(e.Text, secretThought) || strings.Contains(e.ArgsJSON, secretThought) {
-			t.Fatalf("private thinking leaked into event: %+v", e)
-		}
+	if s.Events[6].Kind != ir.KindToolResult || s.Events[6].ToolCallID != "call_2" || s.Events[6].Text != "permission denied" || !s.Events[6].IsError {
+		t.Fatalf("e6 = %+v", s.Events[6])
 	}
-	if s.Losses["thinking"] != 1 || s.Losses["opaque:agy-step-101"] != 1 || s.Losses["opaque:agy-step-132-unlinked"] != 1 {
+	if s.Losses["opaque:agy-step-101"] != 1 || s.Losses["opaque:agy-step-132-unlinked"] != 1 {
 		t.Fatalf("losses = %s", s.Losses)
 	}
 }

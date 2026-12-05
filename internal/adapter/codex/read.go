@@ -87,7 +87,8 @@ func decompressZst(raw []byte, path string) ([]byte, error) {
 var injectedPrefixes = []string{"<environment_context>", "<user_instructions>", "# AGENTS.md",
 	"<external_codex_apps_open_page>", "<permissions instructions>",
 	"<turn_aborted>", "<recommended_plugins>", "<subagent_notification>",
-	"<task-notification>", "<command-name>", "<command-message>", "<local-command-stdout>"}
+	"<task-notification>", "<command-name>", "<command-message>", "<local-command-stdout>",
+	"<skills_instructions>", "<tools>", "<codex_apps_client_time_context>"}
 
 type line struct {
 	Timestamp string          `json:"timestamp"`
@@ -120,11 +121,13 @@ type textPart struct {
 }
 
 type item struct {
-	Type      string     `json:"type"`
-	Text      string     `json:"text"`
-	Content   []textPart `json:"content"`
-	Command   []string   `json:"command"`
-	ParsedCmd []struct {
+	Type        string     `json:"type"`
+	Text        string     `json:"text"`
+	Content     []textPart `json:"content"`
+	SummaryText []string   `json:"summary_text"`
+	RawContent  []string   `json:"raw_content"`
+	Command     []string   `json:"command"`
+	ParsedCmd   []struct {
 		Cmd string `json:"cmd"`
 	} `json:"parsed_cmd"`
 	AggregatedOutput string `json:"aggregated_output"`
@@ -149,6 +152,7 @@ type respItem struct {
 	Type      string          `json:"type"`
 	Role      string          `json:"role"`
 	Content   []textPart      `json:"content"`
+	Summary   []textPart      `json:"summary"`
 	Name      string          `json:"name"`
 	Arguments string          `json:"arguments"`
 	Input     string          `json:"input"`
@@ -249,6 +253,22 @@ func joinText(parts []textPart) string {
 	return strings.Join(out, "\n")
 }
 
+func joinStrings(primary, fallback []string) string {
+	collect := func(src []string) string {
+		var out []string
+		for _, s := range src {
+			if t := strings.TrimSpace(s); t != "" {
+				out = append(out, t)
+			}
+		}
+		return strings.Join(out, "\n\n")
+	}
+	if s := collect(primary); s != "" {
+		return s
+	}
+	return collect(fallback)
+}
+
 func isInjected(text string) bool {
 	t := strings.TrimSpace(text)
 	for _, p := range injectedPrefixes {
@@ -304,7 +324,11 @@ func readPaginated(lines []line, s *ir.Session) {
 		case "AgentMessage":
 			addAssistant(s, joinText(it.Content), ts)
 		case "Reasoning":
-			s.Losses.Add("thinking", 1)
+			if thought := joinStrings(it.SummaryText, it.RawContent); thought != "" {
+				s.Add(ir.Event{Kind: ir.KindThinking, Text: thought, Time: ts})
+			} else {
+				s.Losses.Add("thinking", 1)
+			}
 		case "CommandExecution":
 			cmd := strings.Join(it.Command, " ")
 			if len(it.ParsedCmd) > 0 {
@@ -391,7 +415,11 @@ func readLegacy(lines []line, s *ir.Session) {
 				s.Losses.Add("ignored:system", 1)
 			}
 		case "reasoning":
-			s.Losses.Add("thinking", 1)
+			if thought := strings.TrimSpace(joinText(it.Summary)); thought != "" {
+				s.Add(ir.Event{Kind: ir.KindThinking, Text: thought, Time: ts})
+			} else {
+				s.Losses.Add("thinking", 1)
+			}
 		case "function_call":
 			args := it.Arguments
 			if strings.TrimSpace(args) == "" {

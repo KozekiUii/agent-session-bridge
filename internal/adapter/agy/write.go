@@ -188,39 +188,69 @@ func (a *Adapter) Write(s *ir.Session, opt adapter.WriteOptions) (adapter.WriteR
 
 	convID := ids.UUIDv4()
 	trajID := ids.UUIDv4()
-	sourceStr, projectID := a.inferSummaryDefaults(cwd)
+	sourceStr, summaryProjID := a.inferSummaryDefaults(cwd)
+	projectID := summaryProjID
+	var createdProjectPath string
+	var createdProjectBytes []byte
+	if a.variant.Name == NameDesktop {
+		var perr error
+		projectID, createdProjectPath, createdProjectBytes, perr = a.resolveDesktopProject(cwd, summaryProjID)
+		if perr != nil {
+			return adapter.WriteResult{}, fmt.Errorf("%s: resolve project for %q: %w", a.variant.Name, cwd, perr)
+		}
+	}
 
 	enc, err := EncodeSession(s, a.variant, convID, trajID, cwd, projectID, now)
 	if err != nil {
 		return adapter.WriteResult{}, err
 	}
 
-	dbBytes, err := a.buildAndValidateConvDB(enc, len(s.Events))
+	dbBytes, err := a.buildAndValidateConvDB(enc, enc.DecodedEvents)
 	if err != nil {
 		return adapter.WriteResult{}, err
 	}
 
 	dstDB := filepath.Join(a.conversationsDir(), convID+".db")
+	files := []string{dstDB, a.summariesPath()}
+	if createdProjectPath != "" {
+		files = append(files, createdProjectPath)
+	}
 	res := adapter.WriteResult{
 		ID:         convID,
 		Path:       dstDB,
-		Files:      []string{dstDB, a.summariesPath()},
+		Files:      files,
 		ResumeHint: a.resumeHint(cwd, convID, enc.Title),
 	}
 	if opt.DryRun {
 		return res, nil
 	}
 
+	// Step 0: Register new Desktop project JSON when target workspace has none.
+	if createdProjectPath != "" {
+		if err := fsx.PublishNoClobber(createdProjectPath, createdProjectBytes); err != nil {
+			return adapter.WriteResult{}, fmt.Errorf("%s: register project %s: %w", a.variant.Name, createdProjectPath, err)
+		}
+	}
+
 	// Step 1: Publish conversation DB without clobbering.
 	if err := fsx.PublishNoClobber(dstDB, dbBytes); err != nil {
+		if createdProjectPath != "" {
+			if rmErr := removeIfExists(createdProjectPath); rmErr != nil {
+				return adapter.WriteResult{}, fmt.Errorf("%w (rollback removing %s also failed: %v)", err, createdProjectPath, rmErr)
+			}
+		}
 		return adapter.WriteResult{}, err
 	}
 
 	// Step 2: Insert conversation_summaries row inside BEGIN IMMEDIATE.
 	if err := insertSummaryRow(a.summariesPath(), a.variant, enc, sourceStr); err != nil {
-		if rmErr := removeIfExists(dstDB); rmErr != nil {
-			return adapter.WriteResult{}, fmt.Errorf("%s: register summary failed (%w); rollback removing %s also failed: %v",
-				a.variant.Name, err, dstDB, rmErr)
+		rbErr := removeIfExists(dstDB)
+		if createdProjectPath != "" {
+			rbErr = errors.Join(rbErr, removeIfExists(createdProjectPath))
+		}
+		if rbErr != nil {
+			return adapter.WriteResult{}, fmt.Errorf("%s: register summary failed (%w); rollback also failed: %v",
+				a.variant.Name, err, rbErr)
 		}
 		return adapter.WriteResult{}, fmt.Errorf("%s: register summary failed (conversation DB rolled back): %w", a.variant.Name, err)
 	}
@@ -232,6 +262,9 @@ func (a *Adapter) Write(s *ir.Session, opt adapter.WriteOptions) (adapter.WriteR
 		updated, skippedNote, perr := a.updateSummaryProto(protoPath, convID, enc.RawSummary)
 		if perr != nil {
 			rbErr := errors.Join(deleteSummaryRow(a.summariesPath(), convID), removeIfExists(dstDB))
+			if createdProjectPath != "" {
+				rbErr = errors.Join(rbErr, removeIfExists(createdProjectPath))
+			}
 			if rbErr != nil {
 				return adapter.WriteResult{}, fmt.Errorf("%s: update summary cache failed (%w); rollback also failed: %v",
 					a.variant.Name, perr, rbErr)
@@ -378,7 +411,6 @@ func (a *Adapter) inferSummaryDefaults(targetCwd string) (sourceStr, projectID s
 
 	srcCounts := map[string]int{}
 	wsProjCounts := map[string]int{}
-	allProjCounts := map[string]int{}
 
 	for rows.Next() {
 		var cid, src, proj, wsRaw string
@@ -389,8 +421,7 @@ func (a *Adapter) inferSummaryDefaults(targetCwd string) (sourceStr, projectID s
 			continue
 		}
 		srcCounts[src]++
-		if proj != "" {
-			allProjCounts[proj]++
+		if proj != "" && proj != defaultCLIProjectID && proj != outsideOfProjectID {
 			if adapter.SameDir(ParseWorkspaceURIs(wsRaw), targetCwd) {
 				wsProjCounts[proj]++
 			}
@@ -400,10 +431,6 @@ func (a *Adapter) inferSummaryDefaults(targetCwd string) (sourceStr, projectID s
 	sourceStr = mostFrequent(srcCounts)
 	if best := mostFrequent(wsProjCounts); best != "" {
 		projectID = best
-	} else if a.variant.Name == NameDesktop {
-		if best := mostFrequent(allProjCounts); best != "" {
-			projectID = best
-		}
 	}
 	return sourceStr, projectID
 }

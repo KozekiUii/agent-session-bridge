@@ -155,12 +155,13 @@ func TestAntigravityNativeMatrix(t *testing.T) {
 				if last.Kind == ir.KindMessage && !strings.Contains(got, last.Text) {
 					t.Fatalf("last message %q lost:\n%s", last.Text, got)
 				}
-				if from == to {
-					if countKind(back, ir.KindToolCall) != countKind(orig, ir.KindToolCall) {
-						t.Fatalf("same-format must preserve tool calls")
-					}
-				} else if countKind(back, ir.KindToolCall) != 0 {
-					t.Fatalf("cross-format must render tools as text")
+				// Antigravity native targets preserve structured tool calls and readable thinking
+				// across all source formats so Desktop/CLI render native collapsible steps.
+				if countKind(back, ir.KindToolCall) != countKind(orig, ir.KindToolCall) {
+					t.Fatalf("agy native must preserve tool calls: got %d, want %d", countKind(back, ir.KindToolCall), countKind(orig, ir.KindToolCall))
+				}
+				if countKind(back, ir.KindThinking) != countKind(orig, ir.KindThinking) {
+					t.Fatalf("agy native must preserve thinking blocks: got %d, want %d", countKind(back, ir.KindThinking), countKind(orig, ir.KindThinking))
 				}
 				list, err := dst.List(adapter.ListFilter{Cwd: orig.Cwd})
 				if err != nil {

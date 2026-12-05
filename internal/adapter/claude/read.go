@@ -37,6 +37,7 @@ type message struct {
 type block struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Input     json.RawMessage `json:"input"`
@@ -47,7 +48,7 @@ type block struct {
 
 var commandNoise = []string{"<command-name>", "<command-message>", "<command-args>",
 	"<local-command-stdout>", "<local-command-stderr>", "<local-command-caveat>",
-	"<task-notification>"}
+	"<task-notification>", "<skills_instructions>", "<tools>", "<codex_apps_client_time_context>"}
 
 func isCommandNoise(s string) bool {
 	t := strings.TrimSpace(s)
@@ -57,6 +58,25 @@ func isCommandNoise(s string) bool {
 		}
 	}
 	return false
+}
+
+func stripSkillPreamble(s string) (string, bool) {
+	t := strings.TrimSpace(s)
+	const (
+		backtickPrefix = "Call the `Skill` tool with each of these ids before answering this request"
+		quotePrefix    = "Call the 'Skill' tool with each of these ids before answering this request"
+		endMarker      = "Follow the loaded skill instructions."
+	)
+	if !strings.HasPrefix(t, backtickPrefix) && !strings.HasPrefix(t, quotePrefix) {
+		return s, false
+	}
+	if idx := strings.Index(t, endMarker); idx >= 0 {
+		return strings.TrimSpace(t[idx+len(endMarker):]), true
+	}
+	if nl := strings.IndexByte(t, '\n'); nl >= 0 {
+		return strings.TrimSpace(t[nl+1:]), true
+	}
+	return "", true
 }
 
 func (a *Adapter) Read(path string) (*ir.Session, error) {
@@ -161,8 +181,14 @@ func convertUser(r record, s *ir.Session, ts time.Time) {
 		switch {
 		case isCommandNoise(str):
 			s.Losses.Add("ignored:command", 1)
-		case strings.TrimSpace(str) != "":
-			s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleUser, Text: str, Time: ts})
+		default:
+			cleaned, stripped := stripSkillPreamble(str)
+			if stripped {
+				s.Losses.Add("ignored:command", 1)
+			}
+			if strings.TrimSpace(cleaned) != "" {
+				s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleUser, Text: cleaned, Time: ts})
+			}
 		}
 		return
 	}
@@ -177,8 +203,14 @@ func convertUser(r record, s *ir.Session, ts time.Time) {
 		case "text":
 			if isCommandNoise(b.Text) {
 				s.Losses.Add("ignored:command", 1)
-			} else if strings.TrimSpace(b.Text) != "" {
-				texts = append(texts, b.Text)
+			} else {
+				cleaned, stripped := stripSkillPreamble(b.Text)
+				if stripped {
+					s.Losses.Add("ignored:command", 1)
+				}
+				if strings.TrimSpace(cleaned) != "" {
+					texts = append(texts, cleaned)
+				}
 			}
 		case "tool_result":
 			text, images := resultText(b.Content)
@@ -224,7 +256,13 @@ func convertAssistant(r record, s *ir.Session, ts time.Time) {
 			if strings.TrimSpace(b.Text) != "" {
 				s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleAssistant, Text: b.Text, Time: ts})
 			}
-		case "thinking", "redacted_thinking":
+		case "thinking":
+			if thought := strings.TrimSpace(b.Thinking); thought != "" {
+				s.Add(ir.Event{Kind: ir.KindThinking, Text: thought, Time: ts})
+			} else {
+				s.Losses.Add("thinking", 1)
+			}
+		case "redacted_thinking":
 			s.Losses.Add("thinking", 1)
 		case "tool_use":
 			args := string(b.Input)
@@ -236,6 +274,32 @@ func convertAssistant(r record, s *ir.Session, ts time.Time) {
 			s.Losses.Add("ignored:block:"+b.Type, 1)
 		}
 	}
+}
+
+func cleanUserSummaryText(raw json.RawMessage) string {
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		if isCommandNoise(str) {
+			return ""
+		}
+		cleaned, _ := stripSkillPreamble(str)
+		return strings.TrimSpace(cleaned)
+	}
+	var blocks []block
+	if json.Unmarshal(raw, &blocks) != nil {
+		return ""
+	}
+	var parts []string
+	for _, b := range blocks {
+		if b.Type != "text" || isCommandNoise(b.Text) {
+			continue
+		}
+		cleaned, _ := stripSkillPreamble(b.Text)
+		if strings.TrimSpace(cleaned) != "" {
+			parts = append(parts, cleaned)
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }
 
 func contentText(raw json.RawMessage) string {

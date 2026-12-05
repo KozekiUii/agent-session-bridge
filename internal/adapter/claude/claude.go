@@ -121,15 +121,15 @@ func scanSummaryLine(data []byte, info *adapter.SessionInfo) {
 	case "assistant":
 		info.Empty = false
 	case "user":
-		if r.IsMeta || info.Title != "" {
+		if r.IsMeta || r.IsCompact || info.Title != "" {
 			return
 		}
 		var m message
 		if json.Unmarshal(r.Message, &m) != nil {
 			return
 		}
-		if t := contentText(m.Content); strings.TrimSpace(t) != "" && !isCommandNoise(t) {
-			info.Title = ir.FirstLine(t, 60)
+		if cleaned := cleanUserSummaryText(m.Content); cleaned != "" {
+			info.Title = ir.FirstLine(cleaned, 60)
 			info.Empty = false
 		}
 	}

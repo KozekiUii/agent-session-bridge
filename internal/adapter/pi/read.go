@@ -38,9 +38,104 @@ type message struct {
 type block struct {
 	Type      string          `json:"type"`
 	Text      string          `json:"text"`
+	Thinking  string          `json:"thinking"`
 	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments"`
+}
+
+var userInjectedPrefixes = []string{
+	"<skills_instructions>", "<tools>", "<codex_apps_client_time_context>",
+	"<environment_context>", "<user_instructions>", "# AGENTS.md instructions for ",
+	"<external_codex_apps_open_page>", "<permissions instructions>",
+	"<turn_aborted>", "<recommended_plugins>", "<subagent_notification>",
+	"<task-notification>", "<command-name>", "<command-message>",
+	"<command-args>", "<local-command-stdout>", "<local-command-stderr>",
+	"<local-command-caveat>",
+}
+
+var assistantInjectedPrefixes = []string{
+	"<skills_instructions>", "<tools>", "<codex_apps_client_time_context>",
+}
+
+func hasAnyPrefix(s string, prefixes []string) bool {
+	t := strings.TrimSpace(s)
+	for _, p := range prefixes {
+		if strings.HasPrefix(t, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUserInjected(s string) bool {
+	return hasAnyPrefix(s, userInjectedPrefixes)
+}
+
+func isAssistantInjected(s string) bool {
+	return hasAnyPrefix(s, assistantInjectedPrefixes)
+}
+
+// cleanUserContent filters harness-injected blocks and skill preambles per
+// content block before joining surviving text, so an injected block adjacent
+// to a real user prompt never drops the real prompt.
+func cleanUserContent(raw json.RawMessage) (text string, images int, injected int) {
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		if isUserInjected(str) {
+			return "", 0, 1
+		}
+		cleaned, stripped := stripSkillPreamble(str)
+		if stripped {
+			injected++
+		}
+		return cleaned, 0, injected
+	}
+	var blocks []block
+	if json.Unmarshal(raw, &blocks) != nil {
+		return "", 0, 0
+	}
+	var parts []string
+	for _, b := range blocks {
+		switch b.Type {
+		case "text":
+			if isUserInjected(b.Text) {
+				injected++
+				continue
+			}
+			cleaned, stripped := stripSkillPreamble(b.Text)
+			if stripped {
+				injected++
+			}
+			if strings.TrimSpace(cleaned) != "" {
+				parts = append(parts, cleaned)
+			}
+		case "image":
+			images++
+		}
+	}
+	return strings.Join(parts, "\n\n"), images, injected
+}
+
+// stripSkillPreamble removes harness-injected skill-loading instructions from
+// the start of a user prompt or session title while keeping the real request.
+func stripSkillPreamble(s string) (string, bool) {
+	t := strings.TrimSpace(s)
+	const (
+		backtickPrefix = "Call the `Skill` tool with each of these ids before answering this request"
+		quotePrefix    = "Call the 'Skill' tool with each of these ids before answering this request"
+		endMarker      = "Follow the loaded skill instructions."
+	)
+	if !strings.HasPrefix(t, backtickPrefix) && !strings.HasPrefix(t, quotePrefix) {
+		return s, false
+	}
+	if idx := strings.Index(t, endMarker); idx >= 0 {
+		return strings.TrimSpace(t[idx+len(endMarker):]), true
+	}
+	if nl := strings.IndexByte(t, '\n'); nl >= 0 {
+		return strings.TrimSpace(t[nl+1:]), true
+	}
+	return "", true
 }
 
 func (a *Adapter) Read(path string) (*ir.Session, error) {
@@ -120,7 +215,10 @@ func convert(e entry, s *ir.Session) {
 		convertMessage(e, s, ts)
 	case "session_info":
 		if e.Name != "" {
-			s.Title = e.Name
+			cleaned, _ := stripSkillPreamble(e.Name)
+			if strings.TrimSpace(cleaned) != "" && !isUserInjected(cleaned) {
+				s.Title = cleaned
+			}
 		}
 		s.Losses.Add("ignored:session_info", 1)
 	case "model_change":
@@ -147,8 +245,9 @@ func convertMessage(e entry, s *ir.Session, ts time.Time) {
 	}
 	switch m.Role {
 	case "user":
-		text, images := blocksText(m.Content)
+		text, images, injected := cleanUserContent(m.Content)
 		s.Losses.Add("image", images)
+		s.Losses.Add("ignored:injected_context", injected)
 		if strings.TrimSpace(text) != "" {
 			s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleUser, Text: text, Time: ts})
 		}
@@ -159,7 +258,11 @@ func convertMessage(e entry, s *ir.Session, ts time.Time) {
 		var blocks []block
 		if json.Unmarshal(m.Content, &blocks) != nil {
 			if text, _ := blocksText(m.Content); strings.TrimSpace(text) != "" {
-				s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleAssistant, Text: text, Time: ts})
+				if isAssistantInjected(text) {
+					s.Losses.Add("ignored:injected_context", 1)
+				} else {
+					s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleAssistant, Text: text, Time: ts})
+				}
 			}
 			return
 		}
@@ -170,11 +273,21 @@ func convertMessage(e entry, s *ir.Session, ts time.Time) {
 		for _, b := range blocks {
 			switch b.Type {
 			case "text":
-				if strings.TrimSpace(b.Text) != "" {
+				if isAssistantInjected(b.Text) {
+					s.Losses.Add("ignored:injected_context", 1)
+				} else if strings.TrimSpace(b.Text) != "" {
 					s.Add(ir.Event{Kind: ir.KindMessage, Role: ir.RoleAssistant, Text: b.Text, Time: ts})
 				}
 			case "thinking":
-				s.Losses.Add("thinking", 1)
+				thought := strings.TrimSpace(b.Thinking)
+				if thought == "" {
+					thought = strings.TrimSpace(b.Text)
+				}
+				if thought != "" {
+					s.Add(ir.Event{Kind: ir.KindThinking, Text: thought, Time: ts})
+				} else {
+					s.Losses.Add("thinking", 1)
+				}
 			case "toolCall":
 				args := string(b.Arguments)
 				if args == "" || args == "null" {

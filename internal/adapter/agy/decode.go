@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/KozekiUii/agent-session-bridge/internal/errs"
 	"github.com/KozekiUii/agent-session-bridge/internal/ir"
@@ -14,8 +15,10 @@ import (
 const (
 	stepTypeUserInput       = 14
 	stepTypePlannerResponse = 15
+	stepTypeSystemMessage   = 101
 	stepTypeGenericTool     = 132
 	stepStatusError         = 7
+	asbCompactionSource     = "asb_compaction"
 )
 
 type StepRow struct {
@@ -118,6 +121,10 @@ func DecodeSteps(tool, id string, meta TrajMeta, rows []StepRow) (*ir.Session, e
 			if err := decodePlannerResponse(s, fields, stepTime); err != nil {
 				return nil, fmt.Errorf("decode agy step %d planner response: %w", row.Idx, err)
 			}
+		case stepTypeSystemMessage:
+			if err := decodeSystemMessage(s, fields, stepTime); err != nil {
+				return nil, fmt.Errorf("decode agy step %d system message: %w", row.Idx, err)
+			}
 		case stepTypeGenericTool:
 			if err := decodeGenericTool(s, fields, linkedCall, row.Status == stepStatusError, stepTime); err != nil {
 				return nil, fmt.Errorf("decode agy step %d tool result: %w", row.Idx, err)
@@ -199,6 +206,26 @@ func decodeUserInput(s *ir.Session, fields []pbwire.Field, ts time.Time) error {
 	return nil
 }
 
+func decodeSystemMessage(s *ir.Session, fields []pbwire.Field, ts time.Time) error {
+	raw, ok := pbwire.FirstBytes(fields, 114)
+	if !ok || len(raw) == 0 {
+		s.Losses.Add("opaque:agy-step-101", 1)
+		return nil
+	}
+	f114, err := pbwire.Decode(raw)
+	if err != nil {
+		return err
+	}
+	src, _ := pbwire.FirstString(f114, 3)
+	txt, _ := pbwire.FirstString(f114, 1)
+	if src == asbCompactionSource && strings.TrimSpace(txt) != "" {
+		s.Add(ir.Event{Kind: ir.KindCompaction, Text: txt, Time: ts})
+		return nil
+	}
+	s.Losses.Add("opaque:agy-step-101", 1)
+	return nil
+}
+
 func decodePlannerResponse(s *ir.Session, fields []pbwire.Field, ts time.Time) error {
 	raw, ok := pbwire.FirstBytes(fields, 20)
 	if !ok || len(raw) == 0 {
@@ -208,8 +235,11 @@ func decodePlannerResponse(s *ir.Session, fields []pbwire.Field, ts time.Time) e
 	if err != nil {
 		return err
 	}
-	// Never copy private thinking text or opaque signatures; only count them.
-	if hasNonEmptyBytes(f20, 3) || hasNonEmptyBytes(f20, 14) || hasNonEmptyBytes(f20, 15) {
+	// Preserve readable thinking text (f20.f3) for targets with native foldable
+	// thought sections, while never copying opaque provider signatures (f20.f14).
+	if thought, ok := pbwire.FirstString(f20, 3); ok && strings.TrimSpace(thought) != "" && utf8.ValidString(thought) {
+		s.Add(ir.Event{Kind: ir.KindThinking, Text: thought, Time: ts})
+	} else if hasNonEmptyBytes(f20, 3) || hasNonEmptyBytes(f20, 14) {
 		s.Losses.Add("thinking", 1)
 	}
 	txt, _ := pbwire.FirstString(f20, 1)

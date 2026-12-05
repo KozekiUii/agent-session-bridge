@@ -5,7 +5,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -205,7 +204,7 @@ func TestDesktopAndCLIListReadAndPreflight(t *testing.T) {
 		t.Fatalf("allList = %+v, err = %v", allList, err)
 	}
 
-	// Read captures WAL rows, enriches title, never leaks thinking.
+	// Read captures WAL rows, enriches title, preserves readable thinking as KindThinking.
 	sess, err := desk.Read(livePath)
 	if err != nil {
 		t.Fatalf("Read: %v", err)
@@ -213,15 +212,15 @@ func TestDesktopAndCLIListReadAndPreflight(t *testing.T) {
 	if sess.SourceTool != NameDesktop || sess.SourceID != liveID || sess.Title != "Calc fix title" || sess.Cwd != `D:\work\calc` {
 		t.Fatalf("meta = %+v", sess)
 	}
-	if len(sess.Events) != 4 || sess.Events[0].Role != ir.RoleUser || sess.Events[2].Kind != ir.KindToolCall || sess.Events[3].Kind != ir.KindToolResult {
+	if len(sess.Events) != 5 ||
+		sess.Events[0].Role != ir.RoleUser ||
+		sess.Events[1].Kind != ir.KindThinking || sess.Events[1].Text != "PRIVATE_THOUGHT_NEVER_EMIT" ||
+		sess.Events[2].Role != ir.RoleAssistant ||
+		sess.Events[3].Kind != ir.KindToolCall ||
+		sess.Events[4].Kind != ir.KindToolResult {
 		t.Fatalf("events = %+v", sess.Events)
 	}
-	for _, e := range sess.Events {
-		if strings.Contains(e.Text, "PRIVATE_THOUGHT_NEVER_EMIT") {
-			t.Fatalf("thinking leaked: %+v", e)
-		}
-	}
-	if sess.Losses["thinking"] != 1 || sess.Losses["opaque:agy-step-101"] != 1 {
+	if sess.Losses["opaque:agy-step-101"] != 1 {
 		t.Fatalf("losses = %s", sess.Losses)
 	}
 

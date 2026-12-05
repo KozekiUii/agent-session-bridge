@@ -85,7 +85,10 @@ func (a *Adapter) List(f adapter.ListFilter) ([]adapter.SessionInfo, error) {
 				continue
 			}
 			if e.Type == "session_info" && e.Name != "" {
-				info.Title = e.Name
+				cleaned, _ := stripSkillPreamble(e.Name)
+				if strings.TrimSpace(cleaned) != "" && !isUserInjected(cleaned) {
+					info.Title = cleaned
+				}
 			}
 			if e.Type != "message" {
 				continue
@@ -98,7 +101,9 @@ func (a *Adapter) List(f adapter.ListFilter) ([]adapter.SessionInfo, error) {
 				info.Empty = false
 			}
 			if m.Role == "user" && firstUser == "" {
-				firstUser, _ = blocksText(m.Content)
+				if cleaned, _, _ := cleanUserContent(m.Content); strings.TrimSpace(cleaned) != "" {
+					firstUser = cleaned
+				}
 			}
 		}
 		if info.Title == "" {

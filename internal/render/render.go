@@ -42,6 +42,20 @@ func TextifyTools(events []ir.Event, losses ir.Losses) []ir.Event {
 	return out
 }
 
+// DropThinking removes KindThinking events and counts each dropped block in
+// losses. Used for targets that reject unsigned cross-provider thinking blocks.
+func DropThinking(events []ir.Event, losses ir.Losses) []ir.Event {
+	out := make([]ir.Event, 0, len(events))
+	for _, e := range events {
+		if e.Kind == ir.KindThinking {
+			losses.Add("thinking", 1)
+			continue
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
 // CompactionsToText renders compaction summaries as user messages.
 func CompactionsToText(events []ir.Event, losses ir.Losses) []ir.Event {
 	out := make([]ir.Event, 0, len(events))
@@ -56,13 +70,20 @@ func CompactionsToText(events []ir.Event, losses ir.Losses) []ir.Event {
 	return out
 }
 
-// MergeAdjacent joins consecutive messages that have the same role.
+// MergeAdjacent joins consecutive messages with the same role and consecutive
+// thinking blocks.
 func MergeAdjacent(events []ir.Event) []ir.Event {
 	var out []ir.Event
 	for _, e := range events {
-		if n := len(out); n > 0 && e.Kind == ir.KindMessage && out[n-1].Kind == ir.KindMessage && out[n-1].Role == e.Role {
-			out[n-1].Text += "\n\n" + e.Text
-			continue
+		if n := len(out); n > 0 {
+			if e.Kind == ir.KindMessage && out[n-1].Kind == ir.KindMessage && out[n-1].Role == e.Role {
+				out[n-1].Text += "\n\n" + e.Text
+				continue
+			}
+			if e.Kind == ir.KindThinking && out[n-1].Kind == ir.KindThinking {
+				out[n-1].Text += "\n\n" + e.Text
+				continue
+			}
 		}
 		out = append(out, e)
 	}

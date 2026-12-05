@@ -277,3 +277,33 @@ func TestZstRejectsCorruptAndOversized(t *testing.T) {
 		t.Fatalf("oversized err = %v, want ErrUnsupported", err)
 	}
 }
+
+func TestReadReasoningWithText(t *testing.T) {
+	pag := []byte(strings.Join([]string{
+		`{"timestamp":"2026-12-01T10:00:00.000Z","ordinal":0,"type":"session_meta","payload":{"id":"01900000-0000-7000-8000-000000000010","timestamp":"2026-12-01T10:00:00.000Z","cwd":"D:\\work\\calc"}}`,
+		`{"timestamp":"2026-12-01T10:00:01.000Z","ordinal":1,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Hi"}]}}}`,
+		`{"timestamp":"2026-12-01T10:00:02.000Z","ordinal":2,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"Reasoning","summary_text":["Step 1: analyze","Step 2: respond"]}}}`,
+		`{"timestamp":"2026-12-01T10:00:03.000Z","ordinal":3,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","content":[{"type":"text","text":"Hello"}]}}}`,
+	}, "\n") + "\n")
+	s, err := parse(pag, "pag-reason.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.Events) != 3 || s.Events[1].Kind != ir.KindThinking || s.Events[1].Text != "Step 1: analyze\n\nStep 2: respond" {
+		t.Fatalf("paginated events = %+v", s.Events)
+	}
+
+	leg := []byte(strings.Join([]string{
+		`{"timestamp":"2026-12-01T10:00:00.000Z","type":"session_meta","payload":{"id":"01900000-0000-7000-8000-000000000011","timestamp":"2026-12-01T10:00:00.000Z","cwd":"D:\\work\\calc"}}`,
+		`{"timestamp":"2026-12-01T10:00:01.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Hi"}]}}`,
+		`{"timestamp":"2026-12-01T10:00:02.000Z","type":"response_item","payload":{"type":"reasoning","summary":[{"type":"summary_text","text":"Legacy thought"}]}}`,
+		`{"timestamp":"2026-12-01T10:00:03.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}}`,
+	}, "\n") + "\n")
+	s2, err := parse(leg, "leg-reason.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s2.Events) != 3 || s2.Events[1].Kind != ir.KindThinking || s2.Events[1].Text != "Legacy thought" {
+		t.Fatalf("legacy events = %+v", s2.Events)
+	}
+}

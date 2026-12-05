@@ -89,6 +89,8 @@ func render(s *ir.Session, id, cwd string, now time.Time) ([]byte, error) {
 		case ir.KindToolResult:
 			msg = map[string]any{"role": "toolResult", "toolCallId": e.ToolCallID, "toolName": e.ToolName,
 				"content": []any{map[string]any{"type": "text", "text": e.Text}}, "isError": e.IsError, "timestamp": ms}
+		case ir.KindThinking:
+			continue
 		default:
 			return nil, fmt.Errorf("pi writer: unexpected event kind %q at %d (app.Prepare must convert it)", e.Kind, i)
 		}

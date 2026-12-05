@@ -3,6 +3,7 @@ package agy
 import (
 	"bytes"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -208,20 +209,21 @@ func TestWriteNativeRoundTripDesktopAndCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("desktop Read back: %v", err)
 	}
-	if back.SourceID != res.ID || back.Title != "Native write test" || back.Cwd != `D:\Workspace\AGY\会话迁移项目` || len(back.Events) != 5 {
+	if back.SourceID != res.ID || back.Title != "Native write test" || !adapter.SameDir(back.Cwd, `D:\Workspace\AGY\会话迁移项目`) || len(back.Events) != 5 {
 		t.Fatalf("desktop read back mismatch: id=%s title=%q cwd=%q events=%d", back.SourceID, back.Title, back.Cwd, len(back.Events))
 	}
 
-	// Verify summary row reused workspace project_id and app_data_dir='antigravity'.
+	// Verify summary row reused workspace project_id, wrote Desktop-style URI, and app_data_dir='antigravity'.
 	db, _ = sql.Open("sqlite", sdbPath)
-	var projID, appDir, status string
+	var projID, appDir, status, wsURIs string
 	var stepCount, lastUserIdx int
 	var rawSum []byte
-	err = db.QueryRow(`SELECT project_id, app_data_dir, status, step_count, last_user_input_step_index, raw_summary FROM conversation_summaries WHERE conversation_id = ?`, res.ID).
-		Scan(&projID, &appDir, &status, &stepCount, &lastUserIdx, &rawSum)
+	err = db.QueryRow(`SELECT project_id, app_data_dir, status, workspace_uris, step_count, last_user_input_step_index, raw_summary FROM conversation_summaries WHERE conversation_id = ?`, res.ID).
+		Scan(&projID, &appDir, &status, &wsURIs, &stepCount, &lastUserIdx, &rawSum)
 	db.Close()
-	if err != nil || projID != "proj-uuid-for-ws" || appDir != "antigravity" || status != "CASCADE_RUN_STATUS_IDLE" || stepCount != 4 || lastUserIdx != 0 || len(rawSum) == 0 {
-		t.Fatalf("summary row = proj:%q app:%q status:%q steps:%d lastUser:%d raw:%d err=%v", projID, appDir, status, stepCount, lastUserIdx, len(rawSum), err)
+	wantWS := `["` + DesktopFileURI(`D:\Workspace\AGY\会话迁移项目`) + `"]`
+	if err != nil || projID != "proj-uuid-for-ws" || appDir != "antigravity" || status != "CASCADE_RUN_STATUS_IDLE" || wsURIs != wantWS || stepCount != 4 || lastUserIdx != 0 || len(rawSum) == 0 {
+		t.Fatalf("summary row = proj:%q app:%q status:%q ws:%q steps:%d lastUser:%d raw:%d err=%v", projID, appDir, status, wsURIs, stepCount, lastUserIdx, len(rawSum), err)
 	}
 
 	// Verify proto cache preserved initProto verbatim and added the new entry.
@@ -346,5 +348,174 @@ func TestWriteSkipsProtoUpdateWhenConcurrentlyModified(t *testing.T) {
 		if strings.HasPrefix(e.Name(), ".asb-") {
 			t.Fatalf("leaked temp file in home: %s", e.Name())
 		}
+	}
+}
+
+func TestDesktopProjectMatchingAutoCreateAndRollback(t *testing.T) {
+	t.Setenv("ASB_HOME", t.TempDir())
+	geminiRoot := t.TempDir()
+	deskHome := filepath.Join(geminiRoot, "antigravity")
+	projDir := filepath.Join(geminiRoot, "config", "projects")
+	if err := os.MkdirAll(deskHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(projDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sdbPath := createFullSummariesDB(t, deskHome)
+
+	// Seed an existing AGY project AND a legacy corrupted summary row binding
+	// E:\Study\科研 to AGY's project_id — migration must NOT reuse AGY's ID!
+	const agyProjID = "43da3365-19e7-4748-ada9-fb0512e7dda9"
+	agyProjJSON := `{"id":"` + agyProjID + `","name":"AGY","projectResources":{"resources":[{"folderUri":"file:///d%3A/Workspace/AGY"}]},"permissionGrants":{"v2Migrated":true},"settings":{},"isWorkspaceOnly":false}`
+	if err := os.WriteFile(filepath.Join(projDir, agyProjID+".json"), []byte(agyProjJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const gitProjID = "74ec4ae9-0684-47e0-8221-bb2aa879907a"
+	gitProjJSON := `{"id":"` + gitProjID + `","name":"GitRepo","projectResources":{"resources":[{"gitFolder":{"folderUri":"file:///e%3A/Study/GitRepo","defaultBranch":"main"}}]},"permissionGrants":{"v2Migrated":true},"settings":{},"isWorkspaceOnly":false}`
+	if err := os.WriteFile(filepath.Join(projDir, gitProjID+".json"), []byte(gitProjJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	staleConvID := "bbbb0000-0000-4000-8000-000000000001"
+	createConvDB(t, filepath.Join(deskHome, "conversations", staleConvID+".db"), 1, 4, 1, staleConvID, nil, nil, false)
+	db, err := sql.Open("sqlite", sdbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`INSERT INTO conversation_summaries
+		(conversation_id, title, preview, step_count, last_modified_time, workspace_uris, status, source, project_id, last_user_input_time, last_user_input_step_index, app_data_dir)
+		VALUES (?, 'stale', 'stale', 2, '2026-12-01 00:00:00+00:00', '["file:///E:/Study/%E7%A7%91%E7%A0%94"]', 'CASCADE_RUN_STATUS_IDLE', '', ?, '2026-12-01 00:00:00+00:00', 0, 'antigravity')`,
+		staleConvID, agyProjID)
+	db.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	desk := NewDesktop(deskHome)
+	desk.runningFn = func() (bool, error) { return false, nil }
+	desk.versionFn = func() string { return "" }
+
+	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	s := samplePortableSession("pi")
+	s.Cwd = `E:\Study\科研`
+
+	// 1. DryRun must not create a project JSON file.
+	if _, err := desk.Write(s, adapter.WriteOptions{DryRun: true, Experimental: true, Now: now}); err != nil {
+		t.Fatalf("dry run: %v", err)
+	}
+	if ents, _ := os.ReadDir(projDir); len(ents) != 2 {
+		t.Fatalf("dry run created project file: %v", ents)
+	}
+
+	// 2. First real write for E:\Study\科研 creates a dedicated project JSON (never reuses AGY).
+	res1, err := desk.Write(s, adapter.WriteOptions{Experimental: true, Now: now})
+	if err != nil {
+		t.Fatalf("write 1: %v", err)
+	}
+	db, _ = sql.Open("sqlite", sdbPath)
+	var proj1, ws1 string
+	if err := db.QueryRow(`SELECT project_id, workspace_uris FROM conversation_summaries WHERE conversation_id = ?`, res1.ID).Scan(&proj1, &ws1); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	if proj1 == "" || proj1 == agyProjID || proj1 == gitProjID {
+		t.Fatalf("write 1 got wrong project_id = %q (must not steal AGY %q)", proj1, agyProjID)
+	}
+	if ws1 != `["file:///e%3A/Study/%E7%A7%91%E7%A0%94"]` {
+		t.Fatalf("write 1 workspace_uris = %q", ws1)
+	}
+	projRaw, err := os.ReadFile(filepath.Join(projDir, proj1+".json"))
+	if err != nil {
+		t.Fatalf("new project json missing: %v", err)
+	}
+	var projDoc desktopProjectFile
+	if err := json.Unmarshal(projRaw, &projDoc); err != nil {
+		t.Fatal(err)
+	}
+	if projDoc.ID != proj1 || projDoc.Name != "科研" || len(projDoc.ProjectResources.Resources) != 1 ||
+		projDoc.ProjectResources.Resources[0].FolderURI != "file:///e%3A/Study/%E7%A7%91%E7%A0%94" ||
+		!strings.Contains(string(projRaw), `"settings": {}`) {
+		t.Fatalf("new project json = %+v raw=%s", projDoc, string(projRaw))
+	}
+
+	// 2b. Extended-length Windows path \\?\E:\Study\科研 must still match proj1.
+	sExt := samplePortableSession("pi")
+	sExt.Cwd = `\\?\E:\Study\科研`
+	sExt.Add(ir.Event{Kind: ir.KindThinking, Text: "thought 1", Time: now.Add(5 * time.Second)})
+	sExt.Add(ir.Event{Kind: ir.KindThinking, Text: "thought 2", Time: now.Add(6 * time.Second)})
+	sExt.Add(ir.Event{Kind: ir.KindThinking, Text: "   ", Time: now.Add(7 * time.Second)})
+	resExt, err := desk.Write(sExt, adapter.WriteOptions{Experimental: true, Now: now.Add(30 * time.Second)})
+	if err != nil {
+		t.Fatalf("write extended path + consecutive thinking: %v", err)
+	}
+	db, _ = sql.Open("sqlite", sdbPath)
+	var projExt string
+	_ = db.QueryRow(`SELECT project_id FROM conversation_summaries WHERE conversation_id = ?`, resExt.ID).Scan(&projExt)
+	db.Close()
+	if projExt != proj1 {
+		t.Fatalf("extended path project_id = %q, want reuse of %q", projExt, proj1)
+	}
+
+	// 2c. Remote vscode-remote:// project must not be stolen for a local workspace.
+	const sshProjID = "88880000-0000-4000-8000-000000000008"
+	sshProjJSON := `{"id":"` + sshProjID + `","name":"RemoteBox","projectResources":{"resources":[{"folderUri":"vscode-remote://ssh-remote+box/home/u/repo"}]},"permissionGrants":{"v2Migrated":true},"settings":{},"isWorkspaceOnly":false}`
+	if err := os.WriteFile(filepath.Join(projDir, sshProjID+".json"), []byte(sshProjJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cat, err := desk.scanDesktopProjects(`E:\Study\LocalOnly`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cat.ownedByOther[sshProjID] {
+		t.Fatalf("remote project %q must be marked ownedByOther", sshProjID)
+	}
+
+	// 3. Second write for the same E:\Study\科研 reuses proj1 without creating another JSON file.
+	res2, err := desk.Write(s, adapter.WriteOptions{Experimental: true, Now: now.Add(time.Minute)})
+	if err != nil {
+		t.Fatalf("write 2: %v", err)
+	}
+	db, _ = sql.Open("sqlite", sdbPath)
+	var proj2 string
+	_ = db.QueryRow(`SELECT project_id FROM conversation_summaries WHERE conversation_id = ?`, res2.ID).Scan(&proj2)
+	db.Close()
+	if proj2 != proj1 {
+		t.Fatalf("write 2 project_id = %q, want reuse of %q", proj2, proj1)
+	}
+	if ents, _ := os.ReadDir(projDir); len(ents) != 4 {
+		t.Fatalf("expected 4 project files total, got %d", len(ents))
+	}
+
+	// 4. Write matching an existing gitFolder project reuses gitProjID.
+	sGit := samplePortableSession("claude")
+	sGit.Cwd = `E:\Study\GitRepo`
+	resGit, err := desk.Write(sGit, adapter.WriteOptions{Experimental: true, Now: now.Add(2 * time.Minute)})
+	if err != nil {
+		t.Fatalf("write git: %v", err)
+	}
+	db, _ = sql.Open("sqlite", sdbPath)
+	var projGit string
+	_ = db.QueryRow(`SELECT project_id FROM conversation_summaries WHERE conversation_id = ?`, resGit.ID).Scan(&projGit)
+	db.Close()
+	if projGit != gitProjID {
+		t.Fatalf("git repo project_id = %q, want %q", projGit, gitProjID)
+	}
+
+	// 5. Rollback cleans up newly created project JSON when summary insert fails.
+	db, _ = sql.Open("sqlite", sdbPath)
+	if _, err := db.Exec(`CREATE TRIGGER fail_insert_proj BEFORE INSERT ON conversation_summaries BEGIN SELECT RAISE(ABORT, 'fail'); END;`); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	db.Close()
+	sFail := samplePortableSession("pi")
+	sFail.Cwd = `E:\Study\BrandNewRollback`
+	if _, err := desk.Write(sFail, adapter.WriteOptions{Experimental: true, Now: now.Add(3 * time.Minute)}); err == nil {
+		t.Fatal("expected insert failure")
+	}
+	if ents, _ := os.ReadDir(projDir); len(ents) != 4 {
+		t.Fatalf("rollback left orphaned project json: %v", ents)
 	}
 }

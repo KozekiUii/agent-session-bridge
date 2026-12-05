@@ -38,6 +38,7 @@ type EncodedTrajectory struct {
 	UpdatedAt         time.Time
 	LastUserInputAt   time.Time
 	LastUserStepIndex int
+	DecodedEvents     int
 	Title             string
 	Preview           string
 	MainBlob          []byte
@@ -55,6 +56,11 @@ func EncodeSession(s *ir.Session, v Variant, convID, trajID, cwd, projectID stri
 		return nil, fmt.Errorf("%w: %s target needs a working directory; pass --cwd", errs.ErrUsage, v.Name)
 	}
 	wsURI := PathToFileURI(cwd)
+	rawWsURI := wsURI
+	if v.Name == NameDesktop {
+		wsURI = DesktopFileURI(cwd)
+		rawWsURI = RawWorkspaceURI(cwd)
+	}
 	if wsURI == "" {
 		return nil, fmt.Errorf("%w: %s target needs an absolute working directory path, got %q", errs.ErrUsage, v.Name, cwd)
 	}
@@ -72,7 +78,7 @@ func EncodeSession(s *ir.Session, v Variant, convID, trajID, cwd, projectID stri
 	createdAt := stamps[0].UTC()
 	updatedAt := stamps[len(stamps)-1].UTC()
 
-	wsMsg := pbwire.AppendString(nil, 1, wsURI)
+	wsMsg := pbwire.AppendString(nil, 1, rawWsURI)
 	var mainBlob []byte
 	mainBlob = pbwire.AppendMessage(mainBlob, 1, wsMsg)
 	mainBlob = pbwire.AppendTimestamp(mainBlob, 2, createdAt)
@@ -87,17 +93,43 @@ func EncodeSession(s *ir.Session, v Variant, convID, trajID, cwd, projectID stri
 	toolCalls := map[string][]byte{}
 	toolArgs := map[string]string{}
 	lastUserIdx := -1
+	decodedEvents := 0
 	var lastUserAt time.Time
 	var preview string
 
 	for i := 0; i < len(s.Events); {
 		e := s.Events[i]
 		switch {
+		case e.Kind == ir.KindCompaction:
+			if strings.TrimSpace(e.Text) == "" {
+				i++
+				continue
+			}
+			idx := len(steps)
+			ts := stamps[i]
+			meta := encodeStepMetadata(trajID, convID, idx, ts, nil)
+			var body114 []byte
+			body114 = pbwire.AppendString(body114, 1, e.Text)
+			body114 = pbwire.AppendString(body114, 3, asbCompactionSource)
+			payload := encodeStepEnvelope(stepTypeSystemMessage, stepStatusDone, meta, 114, body114)
+			steps = append(steps, EncodedStep{
+				Idx:      idx,
+				StepType: stepTypeSystemMessage,
+				Status:   stepStatusDone,
+				Payload:  payload,
+				Metadata: meta,
+			})
+			decodedEvents++
+			i++
+
 		case e.Kind == ir.KindMessage && e.Role == ir.RoleUser:
 			idx := len(steps)
 			ts := stamps[i]
 			meta := encodeStepMetadata(trajID, convID, idx, ts, nil)
-			body19 := pbwire.AppendString(nil, 2, e.Text)
+			var body19 []byte
+			body19 = pbwire.AppendString(body19, 2, e.Text)
+			body19 = pbwire.AppendMessage(body19, 3, pbwire.AppendString(nil, 1, e.Text))
+			body19 = pbwire.AppendString(body19, 19, ids.UUIDv4())
 			payload := encodeStepEnvelope(stepTypeUserInput, stepStatusDone, meta, 19, body19)
 			steps = append(steps, EncodedStep{
 				Idx:      idx,
@@ -111,19 +143,47 @@ func EncodeSession(s *ir.Session, v Variant, convID, trajID, cwd, projectID stri
 			if preview == "" {
 				preview = ir.FirstLine(e.Text, 120)
 			}
+			if strings.TrimSpace(e.Text) != "" {
+				decodedEvents++
+			}
 			i++
 
-		case (e.Kind == ir.KindMessage && e.Role == ir.RoleAssistant) || e.Kind == ir.KindToolCall:
+		case e.Kind == ir.KindThinking || (e.Kind == ir.KindMessage && e.Role == ir.RoleAssistant) || e.Kind == ir.KindToolCall:
 			idx := len(steps)
 			ts := stamps[i]
-			var f20 []byte
-			if e.Kind == ir.KindMessage {
-				f20 = pbwire.AppendString(f20, 1, e.Text)
+			var thoughts []string
+			for i < len(s.Events) && s.Events[i].Kind == ir.KindThinking {
+				if t := strings.TrimSpace(s.Events[i].Text); t != "" {
+					thoughts = append(thoughts, t)
+				}
 				i++
 			}
-			f20 = pbwire.AppendString(f20, 6, "asb_msg_"+ids.Hex(16))
+			thinkingText := strings.Join(thoughts, "\n\n")
+			var respText string
+			if i < len(s.Events) && s.Events[i].Kind == ir.KindMessage && s.Events[i].Role == ir.RoleAssistant {
+				respText = s.Events[i].Text
+				i++
+			}
+			var stepCalls []ir.Event
 			for i < len(s.Events) && s.Events[i].Kind == ir.KindToolCall {
-				tc := s.Events[i]
+				stepCalls = append(stepCalls, s.Events[i])
+				i++
+			}
+			if thinkingText == "" && strings.TrimSpace(respText) == "" && len(stepCalls) == 0 {
+				continue
+			}
+			var f20 []byte
+			if strings.TrimSpace(respText) != "" {
+				f20 = pbwire.AppendString(f20, 1, respText)
+				decodedEvents++
+			}
+			if thinkingText != "" {
+				f20 = pbwire.AppendString(f20, 3, thinkingText)
+				decodedEvents++
+			}
+			msgID := "asb_msg_" + ids.Hex(16)
+			f20 = pbwire.AppendString(f20, 6, msgID)
+			for _, tc := range stepCalls {
 				args := strings.TrimSpace(tc.ArgsJSON)
 				if args == "" {
 					args = "{}"
@@ -132,8 +192,18 @@ func EncodeSession(s *ir.Session, v Variant, convID, trajID, cwd, projectID stri
 				toolCalls[tc.ToolCallID] = tcBytes
 				toolArgs[tc.ToolCallID] = args
 				f20 = pbwire.AppendMessage(f20, 7, tcBytes)
-				i++
+				if tc.ToolCallID != "" && tc.ToolName != "" {
+					decodedEvents++
+				}
 			}
+			if strings.TrimSpace(respText) != "" {
+				f20 = pbwire.AppendString(f20, 8, respText)
+			}
+			if thinkingText != "" {
+				f20 = pbwire.AppendMessage(f20, 11, pbwire.AppendVarint(nil, 1, 1))
+			}
+			f20 = pbwire.AppendVarint(f20, 12, 2)
+			f20 = pbwire.AppendString(f20, 15, msgID)
 			meta := encodeStepMetadata(trajID, convID, idx, ts, nil)
 			payload := encodeStepEnvelope(stepTypePlannerResponse, stepStatusDone, meta, 20, f20)
 			steps = append(steps, EncodedStep{
@@ -171,6 +241,9 @@ func EncodeSession(s *ir.Session, v Variant, convID, trajID, cwd, projectID stri
 				Payload:  payload,
 				Metadata: meta,
 			})
+			if e.ToolCallID != "" {
+				decodedEvents++
+			}
 			i++
 
 		default:
@@ -213,6 +286,7 @@ func EncodeSession(s *ir.Session, v Variant, convID, trajID, cwd, projectID stri
 		UpdatedAt:         updatedAt,
 		LastUserInputAt:   lastUserAt,
 		LastUserStepIndex: lastUserIdx,
+		DecodedEvents:     decodedEvents,
 		Title:             title,
 		Preview:           preview,
 		MainBlob:          mainBlob,

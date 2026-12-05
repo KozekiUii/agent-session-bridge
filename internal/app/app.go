@@ -61,15 +61,28 @@ func DefaultMode(target string) string {
 	return ModeNative
 }
 
+func isAgyTarget(target string) bool {
+	return strings.HasPrefix(target, "agy-")
+}
+
 // Prepare converts a source session into events every target writer accepts.
-// Same-format targets keep native tool calls; other targets get tools as text.
+// Antigravity targets preserve thinking, compaction summaries, and structured
+// tool calls/results for native collapsible rendering. Non-Antigravity targets
+// drop unsigned thinking, keep native tool calls only for same-format writes,
+// and render cross-format tools as text.
 func Prepare(s *ir.Session, target string) (*ir.Session, error) {
 	out := *s
 	out.Losses = ir.Losses{}
 	out.Losses.Merge(s.Losses)
-	ev := render.CompactionsToText(s.Events, out.Losses)
+	ev := s.Events
+	if !isAgyTarget(target) {
+		ev = render.DropThinking(ev, out.Losses)
+	}
+	if !isAgyTarget(target) && target != ModeHandoff {
+		ev = render.CompactionsToText(ev, out.Losses)
+	}
 	ev = pairing.Repair(ev, out.Losses)
-	if s.SourceTool != target {
+	if s.SourceTool != target && !isAgyTarget(target) && target != ModeHandoff {
 		ev = render.TextifyTools(ev, out.Losses)
 	}
 	out.Events = render.MergeAdjacent(ev)
@@ -122,7 +135,7 @@ func Migrate(reg *registry.Registry, src adapter.Adapter, info adapter.SessionIn
 	res.Mode = mode
 	prepTarget := dst.Name()
 	if mode == ModeHandoff {
-		prepTarget = s.SourceTool // handoff renders tool calls itself
+		prepTarget = ModeHandoff // handoff renders tool calls and compactions itself, dropping thinking
 	}
 	p, err := Prepare(s, prepTarget)
 	if err != nil {
@@ -247,7 +260,7 @@ func Export(src adapter.Adapter, info adapter.SessionInfo, format string, budget
 		b, err := json.MarshalIndent(s, "", "  ")
 		return append(b, '\n'), err
 	}
-	p, err := Prepare(s, s.SourceTool)
+	p, err := Prepare(s, ModeHandoff)
 	if err != nil {
 		return nil, err
 	}
