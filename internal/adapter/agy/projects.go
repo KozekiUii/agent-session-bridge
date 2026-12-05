@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -141,16 +142,25 @@ func gitFolderURI(g *gitFolderResource) string {
 }
 
 func projectDisplayName(cwd string) string {
-	clean := filepath.Clean(strings.TrimSpace(cwd))
-	base := filepath.Base(clean)
-	if base != "" && base != "." && base != string(filepath.Separator) && base != "/" && base != `\` {
+	p := strings.TrimSpace(cwd)
+	if len(p) >= 8 && strings.EqualFold(p[:8], `\\?\UNC\`) {
+		p = `\\` + p[8:]
+	} else if strings.HasPrefix(p, `\\?\`) {
+		p = p[4:]
+	}
+	slash := strings.ReplaceAll(p, `\`, "/")
+	trimmed := strings.TrimRight(slash, "/")
+	if trimmed == "" {
+		if strings.HasPrefix(slash, "/") {
+			return "/"
+		}
+		return "Workspace"
+	}
+	base := path.Base(trimmed)
+	if base != "" && base != "." && base != "/" {
 		return base
 	}
-	trimmed := strings.TrimRight(clean, `\/`)
-	if trimmed != "" {
-		return trimmed
-	}
-	return "Workspace"
+	return trimmed
 }
 
 func buildDesktopProjectJSON(projectID, cwd string) ([]byte, error) {

@@ -94,6 +94,13 @@ go build -trimpath -ldflags="-s -w -X main.version=v0.1.0" -o asb.exe ./cmd/asb
 
 ---
 
+## Contributors
+
+This project is co-authored through human-AI collaboration:
+
+- **[KozekiUii](https://github.com/KozekiUii)** — Creator, product direction, architecture decisions, and live-machine verification
+- **[Gemini (Google Antigravity)](https://github.com/apps/gemini-code-assist)** — Co-author, adapter & Web UI engineering, automated tests, and code review
+
 ## Acknowledgements
 
 - Inspired in part by [xhluca/session-migrate](https://github.com/xhluca/session-migrate) (MIT) for cross-agent session migration concepts and format analysis.

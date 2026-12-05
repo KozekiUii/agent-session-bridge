@@ -99,6 +99,13 @@ go build -trimpath -ldflags="-s -w -X main.version=v0.1.0" -o asb.exe ./cmd/asb
 
 ---
 
+## 贡献者
+
+本项目由人与 AI 协作共同设计、实现与验证：
+
+- **[KozekiUii](https://github.com/KozekiUii)** — 项目发起、产品方向、架构决策与真实环境验证
+- **[Gemini (Google Antigravity)](https://github.com/apps/gemini-code-assist)** — 联合开发、适配层与 Web UI 设计实现、自动化测试与代码审查
+
 ## 致谢
 
 - 感谢 [xhluca/session-migrate](https://github.com/xhluca/session-migrate)（MIT）在跨编程代理会话格式分析与迁移思路上提供的宝贵启发。

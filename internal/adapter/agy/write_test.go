@@ -519,3 +519,21 @@ func TestDesktopProjectMatchingAutoCreateAndRollback(t *testing.T) {
 		t.Fatalf("rollback left orphaned project json: %v", ents)
 	}
 }
+
+func TestProjectDisplayNameCrossPlatform(t *testing.T) {
+	cases := map[string]string{
+		`E:\Study\科研`:               "科研",
+		`E:\Study\科研\`:              "科研",
+		`\\?\E:\Study\科研`:           "科研",
+		`\\?\UNC\server\share\repo`: "repo",
+		`C:\`:                       "C:",
+		`/home/u/proj/`:             "proj",
+		`/`:                         "/",
+		``:                          "Workspace",
+	}
+	for in, want := range cases {
+		if got := projectDisplayName(in); got != want {
+			t.Errorf("projectDisplayName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
