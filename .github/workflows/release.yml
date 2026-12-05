@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build (defaults to ref name)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Verify before release
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Build release artifacts
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          mkdir -p dist
+
+          # Direct-download standalone Windows executables
+          GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.version=${RELEASE_TAG}" -o dist/asb-windows-amd64.exe ./cmd/asb
+          GOOS=windows GOARCH=arm64 go build -trimpath -ldflags="-s -w -X main.version=${RELEASE_TAG}" -o dist/asb-windows-arm64.exe ./cmd/asb
+
+          # Packaged Windows zip archives (binary + LICENSE + README)
+          for arch in amd64 arm64; do
+            stage="dist/stage-windows-${arch}"
+            mkdir -p "${stage}"
+            cp "dist/asb-windows-${arch}.exe" "${stage}/asb.exe"
+            cp LICENSE README.md README.en.md "${stage}/"
+            (cd "${stage}" && zip -9 -q "../asb_${VERSION}_windows_${arch}.zip" asb.exe LICENSE README.md README.en.md)
+            rm -rf "${stage}"
+          done
+
+          # Portable macOS (arm64) & Linux (amd64) archives
+          for pair in "darwin arm64" "linux amd64"; do
+            set -- $pair
+            os="$1"
+            arch="$2"
+            stage="dist/stage-${os}-${arch}"
+            mkdir -p "${stage}"
+            GOOS="${os}" GOARCH="${arch}" go build -trimpath -ldflags="-s -w -X main.version=${RELEASE_TAG}" -o "${stage}/asb" ./cmd/asb
+            cp LICENSE README.md README.en.md "${stage}/"
+            tar -C "${stage}" -czf "dist/asb_${VERSION}_${os}_${arch}.tar.gz" asb LICENSE README.md README.en.md
+            rm -rf "${stage}"
+          done
+
+          (cd dist && sha256sum asb-windows-*.exe asb_*.zip asb_*.tar.gz > checksums.txt)
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
+          generate_release_notes: true
+          files: |
+            dist/asb-windows-amd64.exe
+            dist/asb-windows-arm64.exe
+            dist/asb_*_windows_*.zip
+            dist/asb_*_darwin_*.tar.gz
+            dist/asb_*_linux_*.tar.gz
+            dist/checksums.txt

@@ -1,31 +1,44 @@
-name: ci
+name: CI
+
 on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
 
 jobs:
-  test-windows:
-    runs-on: windows-latest
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -count=1 ./...
 
   portability:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: cross-compile
+
+      - name: Cross-compile all targets
         env:
           CGO_ENABLED: "0"
         run: |
           for target in windows/amd64 windows/arm64 darwin/arm64 linux/amd64; do
-            GOOS=${target%/*} GOARCH=${target#*/} go build ./... || exit 1
+            GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -ldflags="-s -w -X main.version=ci" ./... || exit 1
           done
