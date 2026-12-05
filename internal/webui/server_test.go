@@ -480,8 +480,16 @@ func TestStaticAssetsOfflineAndNoInnerHTML(t *testing.T) {
 		if strings.Contains(txt, "http://") || strings.Contains(txt, "https://") {
 			t.Errorf("%s contains external URL", name)
 		}
-		if strings.HasSuffix(name, ".js") && strings.Contains(txt, "innerHTML") {
-			t.Errorf("%s must not use innerHTML", name)
+		if strings.HasSuffix(name, ".html") && strings.Contains(strings.ToLower(txt), "style=") {
+			t.Errorf("%s must not use inline style attributes (blocked by CSP style-src 'self')", name)
+		}
+		if strings.HasSuffix(name, ".js") {
+			if strings.Contains(txt, "innerHTML") {
+				t.Errorf("%s must not use innerHTML", name)
+			}
+			if strings.Contains(txt, ".style.") || strings.Contains(txt, "insertAdjacentHTML") {
+				t.Errorf("%s must not mutate inline styles or use insertAdjacentHTML", name)
+			}
 		}
 	}
 }

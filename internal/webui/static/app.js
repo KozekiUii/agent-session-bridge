@@ -3,6 +3,13 @@
 
   const TOKEN_KEY = "asb_webui_token";
   const ALL_TOOLS = ["claude", "codex", "pi", "agy-desktop", "agy-cli"];
+  const TOOL_LABELS = {
+    claude: "Claude Code",
+    codex: "Codex",
+    pi: "Pi",
+    "agy-desktop": "AGY Desktop",
+    "agy-cli": "AGY CLI",
+  };
 
   const state = {
     token: "",
@@ -16,15 +23,33 @@
     filterQ: "",
     includeEmpty: false,
     selected: new Map(), // key "tool\0id" -> { tool, id, title }
+    target: "",
+    mode: "native",
+    modeInitialized: false,
     drawerItem: null,
+    drawerReqSeq: 0,
+    drawerAbort: null,
+    activeOverlay: "", // "", "drawer", "result", "confirm"
+    lastFocus: null,
     experimentalChecked: false,
     migrating: false,
+    closed: false,
     lastRunHadSuccess: false,
     sessionsReqSeq: 0,
     sessionsAbort: null,
+    searchTimer: null,
   };
 
   function $(id) { return document.getElementById(id); }
+
+  function toolLabel(name) {
+    return TOOL_LABELS[name] || name || "";
+  }
+
+  function icon(name) {
+    const tpl = $("ic-" + name);
+    return tpl ? tpl.content.firstElementChild.cloneNode(true) : document.createTextNode("");
+  }
 
   function el(tag, attrs) {
     const node = document.createElement(tag);
@@ -55,6 +80,13 @@
     while (node.firstChild) node.removeChild(node.firstChild);
   }
 
+  function setBtnContent(btn, label, iconName, iconAfter) {
+    clearNode(btn);
+    if (iconName && !iconAfter) btn.appendChild(icon(iconName));
+    if (label) btn.appendChild(document.createTextNode(label));
+    if (iconName && iconAfter) btn.appendChild(icon(iconName));
+  }
+
   function selKey(tool, id) { return tool + "\0" + id; }
 
   function shortID(id) {
@@ -73,9 +105,22 @@
   function showToast(msg) {
     const t = $("toast");
     t.textContent = msg;
-    t.classList.remove("hidden");
+    t.classList.add("open");
     if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.add("hidden"), 2600);
+    toastTimer = setTimeout(() => t.classList.remove("open"), 2600);
+  }
+
+  function initStaticIcons() {
+    setBtnContent($("btn-refresh"), "刷新", "refresh", false);
+    setBtnContent($("btn-shutdown"), "关闭服务", "power", false);
+    $("search-icon-slot").appendChild(icon("search"));
+    $("unlock-icon").appendChild(icon("lock"));
+    $("closed-icon").appendChild(icon("check-circle"));
+    setBtnContent($("btn-advanced"), "高级", "sliders", false);
+    setBtnContent($("btn-migrate"), "开始迁移", "arrow", true);
+    setBtnContent($("btn-close-drawer"), "", "x", false);
+    setBtnContent($("btn-close-modal"), "", "x", false);
+    setBtnContent($("btn-drawer-export"), "导出 Markdown (.md)", "download", false);
   }
 
   function initToken() {
@@ -109,11 +154,66 @@
     return resp;
   }
 
+  function setLayerVisible(node, visible) {
+    node.classList.toggle("open", visible);
+    node.inert = !visible;
+    node.setAttribute("aria-hidden", String(!visible));
+  }
+
+  function closeOverlays(shouldRefresh) {
+    const wasResult = state.activeOverlay === "result";
+    state.activeOverlay = "";
+    state.drawerItem = null;
+    if (state.drawerAbort) {
+      state.drawerAbort.abort();
+      state.drawerAbort = null;
+    }
+    $("overlay-scrim").classList.remove("open");
+    setLayerVisible($("inspect-drawer"), false);
+    setLayerVisible($("result-modal"), false);
+    setLayerVisible($("confirm-modal"), false);
+    if (state.lastFocus && typeof state.lastFocus.focus === "function" && document.contains(state.lastFocus)) {
+      state.lastFocus.focus();
+    }
+    state.lastFocus = null;
+    if (shouldRefresh && !state.closed && wasResult && state.lastRunHadSuccess) {
+      state.lastRunHadSuccess = false;
+      refreshAll();
+    }
+  }
+
+  function openOverlay(kind) {
+    if (state.closed) return;
+    if (!state.activeOverlay && document.activeElement instanceof HTMLElement) {
+      state.lastFocus = document.activeElement;
+    }
+    if (kind !== "drawer") {
+      state.drawerItem = null;
+      if (state.drawerAbort) {
+        state.drawerAbort.abort();
+        state.drawerAbort = null;
+      }
+    }
+    setLayerVisible($("inspect-drawer"), kind === "drawer");
+    setLayerVisible($("result-modal"), kind === "result");
+    setLayerVisible($("confirm-modal"), kind === "confirm");
+    $("overlay-scrim").classList.add("open");
+    state.activeOverlay = kind;
+
+    const focusMap = {
+      drawer: "btn-close-drawer",
+      result: "btn-close-modal",
+      confirm: "btn-confirm-cancel",
+    };
+    const targetEl = $(focusMap[kind]);
+    if (targetEl) targetEl.focus();
+  }
+
   function showUnlock(errMsg) {
-    closeDrawer();
-    closeModal(false);
+    if (state.closed) return;
+    closeOverlays(false);
     $("main-view").classList.add("hidden");
-    $("action-bar").classList.add("hidden");
+    setLayerVisible($("action-bar"), false);
     $("closed-view").classList.add("hidden");
     $("btn-refresh").disabled = true;
     $("btn-shutdown").disabled = true;
@@ -128,41 +228,53 @@
   }
 
   function showMain() {
+    if (state.closed) return;
     $("unlock-view").classList.add("hidden");
     $("closed-view").classList.add("hidden");
     $("main-view").classList.remove("hidden");
     $("btn-refresh").disabled = false;
-    $("btn-shutdown").disabled = false;
+    $("btn-shutdown").disabled = state.migrating;
     renderActionBar();
   }
 
   function showClosed() {
+    state.closed = true;
+    if (state.searchTimer) {
+      clearTimeout(state.searchTimer);
+      state.searchTimer = null;
+    }
+    if (state.sessionsAbort) {
+      state.sessionsAbort.abort();
+      state.sessionsAbort = null;
+    }
+    closeOverlays(false);
     $("unlock-view").classList.add("hidden");
     $("main-view").classList.add("hidden");
-    $("action-bar").classList.add("hidden");
-    closeDrawer();
-    closeModal(false);
+    setLayerVisible($("action-bar"), false);
     $("btn-refresh").disabled = true;
     $("btn-shutdown").disabled = true;
-    for (const btn of $("doctor-strip").querySelectorAll("button")) {
+    for (const btn of $("endpoint-panel").querySelectorAll("button")) {
       btn.disabled = true;
     }
     $("closed-view").classList.remove("hidden");
   }
 
   async function loadDoctor() {
+    if (state.closed) return;
     const resp = await apiFetch("/api/doctor");
     const data = await resp.json();
+    if (state.closed) return;
     if (!resp.ok) throw new Error(data.error || "doctor failed");
     state.tools = data.tools || [];
     state.toolsByName = Object.create(null);
     for (const t of state.tools) state.toolsByName[t.tool] = t;
-    renderDoctor();
+    renderEndpoints();
     renderTargetSelect();
-    renderActionNotices();
+    renderActionBar();
   }
 
   async function loadSessions() {
+    if (state.closed) return;
     const seq = ++state.sessionsReqSeq;
     if (state.sessionsAbort) {
       state.sessionsAbort.abort();
@@ -180,61 +292,108 @@
       signal: controller ? controller.signal : undefined,
     });
     const data = await resp.json();
-    if (seq !== state.sessionsReqSeq) return;
+    if (state.closed || seq !== state.sessionsReqSeq) return;
     if (!resp.ok) throw new Error(data.error || "load sessions failed");
     state.sessions = data.sessions || [];
     state.cwds = data.cwds || [];
     state.warnings = data.warnings || [];
     renderWarnings();
-    renderToolTabs();
+    renderEndpoints();
     renderCwdSelect();
-    renderTable();
+    renderList();
   }
 
   function loadSessionsSafe() {
+    if (state.closed) return;
     loadSessions().catch((e) => {
-      if (!e || e.message === "forbidden" || e.name === "AbortError") return;
+      if (state.closed || !e || e.message === "forbidden" || e.name === "AbortError") return;
       showToast(e.message);
     });
   }
 
   async function refreshAll() {
+    if (state.closed) return;
     $("btn-refresh").disabled = true;
     try {
       await loadDoctor();
       await loadSessions();
-      showMain();
+      if (!state.closed) showMain();
     } catch (e) {
-      if (e && e.message !== "forbidden" && e.name !== "AbortError") showToast("刷新失败: " + e.message);
+      if (!state.closed && e && e.message !== "forbidden" && e.name !== "AbortError") {
+        showToast("刷新失败：" + e.message);
+      }
     } finally {
-      if ($("closed-view").classList.contains("hidden") && $("unlock-view").classList.contains("hidden")) {
+      if (!state.closed && $("closed-view").classList.contains("hidden") && $("unlock-view").classList.contains("hidden")) {
         $("btn-refresh").disabled = false;
       }
     }
   }
 
-  function renderDoctor() {
-    const strip = $("doctor-strip");
-    clearNode(strip);
+  function renderEndpoints() {
+    const panel = $("endpoint-panel");
+    clearNode(panel);
+
+    let total = 0;
+    let readyCount = 0;
     for (const t of state.tools) {
+      total += t.sessions || 0;
+      if (t.home_exists) readyCount++;
+    }
+    $("hero-meta").textContent = "已检测 " + readyCount + " / " + state.tools.length + " 个端点 · 共 " + total + " 条会话";
+
+    const cells = [{
+      key: "",
+      name: "全部端点",
+      count: total,
+      ok: readyCount > 0,
+      running: false,
+      sub: readyCount + " 个已就绪",
+      tip: "查看全部端点会话",
+    }].concat(ALL_TOOLS.map((name) => {
+      const t = state.toolsByName[name] || { tool: name, sessions: 0, home_exists: false, running: false };
       const tipParts = [t.home || ""];
       if (t.version) tipParts.push("v" + t.version);
-      if (t.running && t.blocks_when_running) tipParts.push("运行中：原生写入此目标前需先关闭应用");
-      const pill = el("button", {
+      if (t.running && t.blocks_when_running) tipParts.push("运行中：原生写入前请先退出应用");
+      return {
+        key: name,
+        name: toolLabel(name),
+        count: t.sessions || 0,
+        ok: Boolean(t.home_exists),
+        running: Boolean(t.running),
+        sub: t.version ? ("v" + t.version) : (t.home_exists ? "已就绪" : "未发现"),
+        tip: tipParts.filter(Boolean).join(" | "),
+      };
+    }));
+
+    for (const c of cells) {
+      const isActive = state.filterFrom === c.key;
+      const btn = el("button", {
         type: "button",
-        class: "doctor-pill",
-        title: tipParts.join(" | "),
+        role: "tab",
+        "aria-selected": String(isActive),
+        class: "ep-cell" + (isActive ? " active" : ""),
+        title: c.tip,
         onclick: () => {
-          state.filterFrom = state.filterFrom === t.tool ? "" : t.tool;
+          const next = c.key !== "" && state.filterFrom === c.key ? "" : c.key;
+          if (next === state.filterFrom) return;
+          state.filterFrom = next;
+          renderEndpoints();
           loadSessionsSafe();
         },
       },
-        el("span", { class: "dot" + (t.home_exists ? " dot-ok" : "") }),
-        el("span", { text: t.tool }),
-        el("span", { class: "mono-muted", text: String(t.sessions || 0) }),
-        t.running ? el("span", { class: "run-tag", text: "运行中" }) : null
+        el("div", { class: "ep-top" },
+          el("span", { class: "ep-name-wrap" },
+            c.key ? el("span", { class: "ep-dot" + (c.ok ? " ok" : "") }) : null,
+            el("span", { class: "ep-name", text: c.name })
+          ),
+          c.running ? el("span", { class: "heat-pill", text: "运行中" }) : null
+        ),
+        el("div", { class: "ep-bottom" },
+          el("span", { class: "ep-count num", text: String(c.count) }),
+          el("span", { class: "ep-sub num", text: c.sub })
+        )
       );
-      strip.appendChild(pill);
+      panel.appendChild(btn);
     }
   }
 
@@ -247,36 +406,6 @@
     }
     bar.classList.remove("hidden");
     bar.textContent = "部分端点读取提示：" + state.warnings.join("；");
-  }
-
-  function renderToolTabs() {
-    const tabs = $("tool-tabs");
-    clearNode(tabs);
-    const counts = Object.create(null);
-    let total = 0;
-    for (const t of state.tools) {
-      counts[t.tool] = t.sessions || 0;
-      total += t.sessions || 0;
-    }
-    const items = [{ key: "", label: "全部", count: total }].concat(
-      ALL_TOOLS.map((name) => ({ key: name, label: name, count: counts[name] || 0 }))
-    );
-    for (const it of items) {
-      const btn = el("button", {
-        type: "button",
-        role: "tab",
-        class: "tab-btn" + (state.filterFrom === it.key ? " active" : ""),
-        onclick: () => {
-          if (state.filterFrom === it.key) return;
-          state.filterFrom = it.key;
-          loadSessionsSafe();
-        },
-      },
-        el("span", { text: it.label }),
-        el("span", { class: "tab-count", text: String(it.count) })
-      );
-      tabs.appendChild(btn);
-    }
   }
 
   function renderCwdSelect() {
@@ -294,16 +423,18 @@
     }
   }
 
-  function renderTable() {
-    const tbody = $("session-tbody");
+  function renderList() {
+    const list = $("session-list");
     const emptyEl = $("empty-state");
-    clearNode(tbody);
+    clearNode(list);
+
+    $("list-meta").textContent = "显示 " + state.sessions.length + " 条会话";
+    updateCheckAllState();
+    renderSelectionBadges();
 
     if (!state.sessions.length) {
-      emptyEl.textContent = "暂无匹配的会话，可尝试切换目录、关键词或勾选“显示空会话”。";
+      emptyEl.textContent = "暂无匹配的会话，可切换来源端点、目录或开启「显示空会话」。";
       emptyEl.classList.remove("hidden");
-      updateCheckAllState();
-      renderSelectionBadges();
       return;
     }
     emptyEl.classList.add("hidden");
@@ -311,47 +442,59 @@
     for (const s of state.sessions) {
       const key = selKey(s.tool, s.id);
       const isChecked = state.selected.has(key);
-      const chk = el("input", {
-        type: "checkbox",
-        checked: isChecked,
-        "aria-label": "选择 " + s.tool + ":" + s.id,
+
+      const box = el("span", { class: "chk-box" + (isChecked ? " checked" : "") });
+      if (isChecked) box.appendChild(icon("check"));
+
+      const chkBtn = el("button", {
+        type: "button",
+        class: "chk-hit",
+        "aria-label": "勾选 " + s.tool + ":" + s.id,
+        "aria-pressed": String(isChecked),
         onclick: (ev) => {
           ev.stopPropagation();
           toggleSelect(s);
         },
-      });
-      const titleNode = s.title
-        ? el("span", { class: "title-text", text: s.title, title: s.title })
-        : el("span", { class: "title-text title-muted", text: "(无标题)" });
+      }, box);
 
-      const tr = el("tr", {
-        class: isChecked ? "selected" : "",
+      const titleNode = s.title
+        ? el("span", { class: "row-title", text: s.title, title: s.title })
+        : el("span", { class: "row-title muted", text: "(无标题会话)" });
+
+      const inspectBtn = el("button", {
+        type: "button",
+        class: "row-inspect",
+        title: "查看会话结构统计",
+        "aria-label": "查看详情",
+        onclick: (ev) => {
+          ev.stopPropagation();
+          openDrawer(s);
+        },
+      }, icon("chevron"));
+
+      const row = el("div", {
+        class: "session-row" + (isChecked ? " selected" : ""),
         onclick: () => toggleSelect(s),
       },
-        el("td", { class: "col-check" }, chk),
-        el("td", { class: "col-tool" }, el("span", { class: "tool-badge tool-" + s.tool, text: s.tool })),
-        el("td", { class: "col-title" },
-          el("div", { class: "title-cell" }, titleNode, s.empty ? el("span", { class: "empty-pill", text: "空" }) : null)
+        chkBtn,
+        el("div", { class: "row-main" },
+          el("div", { class: "row-title-line" },
+            titleNode,
+            s.empty ? el("span", { class: "quiet-pill", text: "空" }) : null
+          ),
+          el("div", { class: "row-sub" },
+            el("span", { class: "tool-chip", text: toolLabel(s.tool) }),
+            el("span", { class: "row-cwd", text: s.cwd || "—", title: s.cwd || "" }),
+            el("span", { class: "row-id", text: shortID(s.id), title: s.id })
+          )
         ),
-        el("td", { class: "col-cwd cell-ellipsis mono-muted", text: s.cwd || "—", title: s.cwd || "" }),
-        el("td", { class: "col-time mono-muted", text: formatTime(s.updated_at) }),
-        el("td", { class: "col-id mono-muted cell-ellipsis", text: shortID(s.id), title: s.id }),
-        el("td", { class: "col-act" },
-          el("button", {
-            type: "button",
-            class: "btn btn-secondary btn-sm",
-            text: "详情",
-            onclick: (ev) => {
-              ev.stopPropagation();
-              openDrawer(s);
-            },
-          })
+        el("div", { class: "row-right" },
+          el("span", { class: "row-time num", text: formatTime(s.updated_at) }),
+          inspectBtn
         )
       );
-      tbody.appendChild(tr);
+      list.appendChild(row);
     }
-    updateCheckAllState();
-    renderSelectionBadges();
   }
 
   function toggleSelect(s) {
@@ -361,144 +504,183 @@
     } else {
       state.selected.set(key, { tool: s.tool, id: s.id, title: s.title || "" });
     }
-    renderTable();
+    renderList();
     renderActionBar();
     updateDrawerSelectBtn();
   }
 
-  function toggleSelectAllVisible(checked) {
+  function toggleSelectAllVisible() {
+    if (!state.sessions.length) return;
+    const allSelected = state.sessions.every((s) => state.selected.has(selKey(s.tool, s.id)));
     for (const s of state.sessions) {
       const key = selKey(s.tool, s.id);
-      if (checked) {
-        state.selected.set(key, { tool: s.tool, id: s.id, title: s.title || "" });
-      } else {
+      if (allSelected) {
         state.selected.delete(key);
+      } else {
+        state.selected.set(key, { tool: s.tool, id: s.id, title: s.title || "" });
       }
     }
-    renderTable();
+    renderList();
     renderActionBar();
     updateDrawerSelectBtn();
   }
 
   function clearSelection() {
     state.selected.clear();
-    renderTable();
+    renderList();
     renderActionBar();
     updateDrawerSelectBtn();
   }
 
   function updateCheckAllState() {
-    const chkAll = $("chk-all");
+    const btn = $("chk-all-btn");
+    const box = $("chk-all-box");
+    clearNode(box);
     if (!state.sessions.length) {
-      chkAll.checked = false;
-      chkAll.indeterminate = false;
+      box.className = "chk-box";
+      btn.setAttribute("aria-checked", "false");
       return;
     }
     let hit = 0;
     for (const s of state.sessions) {
       if (state.selected.has(selKey(s.tool, s.id))) hit++;
     }
-    chkAll.checked = hit === state.sessions.length;
-    chkAll.indeterminate = hit > 0 && hit < state.sessions.length;
+    if (hit === state.sessions.length) {
+      box.className = "chk-box checked";
+      box.appendChild(icon("check"));
+      btn.setAttribute("aria-checked", "true");
+    } else if (hit > 0) {
+      box.className = "chk-box indeterminate";
+      box.appendChild(icon("minus"));
+      btn.setAttribute("aria-checked", "mixed");
+    } else {
+      box.className = "chk-box";
+      btn.setAttribute("aria-checked", "false");
+    }
   }
 
   function renderSelectionBadges() {
     const n = state.selected.size;
     const badge = $("selection-badge");
+    const clrTop = $("btn-clear-sel-top");
     if (n > 0) {
       $("selection-count").textContent = "已选 " + n + " 条";
       badge.classList.remove("hidden");
+      clrTop.classList.remove("hidden");
     } else {
       badge.classList.add("hidden");
+      clrTop.classList.add("hidden");
     }
   }
 
   function renderTargetSelect() {
     const sel = $("target-select");
-    const prev = sel.value || "claude";
+    const prev = state.target || sel.value || "claude";
     clearNode(sel);
     for (const name of ALL_TOOLS) {
-      const t = state.toolsByName[name];
-      const suffix = t && t.default_mode === "handoff" ? "（默认 handoff）" : "（默认原生）";
-      sel.appendChild(el("option", { value: name, text: name + suffix }));
+      sel.appendChild(el("option", { value: name, text: toolLabel(name) }));
     }
     sel.value = prev;
+    state.target = sel.value;
+    if (!state.modeInitialized) {
+      const t = state.toolsByName[state.target];
+      state.mode = (t && t.default_mode) || "native";
+      state.modeInitialized = true;
+    }
   }
 
-  function effectiveMode() {
-    const mode = $("mode-select").value;
-    if (mode) return mode;
-    const t = state.toolsByName[$("target-select").value];
-    return (t && t.default_mode) || "native";
+  function setMode(nextMode) {
+    if (state.mode === nextMode) return;
+    state.mode = nextMode;
+    state.experimentalChecked = false;
+    renderActionBar();
   }
 
   function renderActionBar() {
     const n = state.selected.size;
     const bar = $("action-bar");
-    if (n === 0 || !$("unlock-view").classList.contains("hidden") || !$("closed-view").classList.contains("hidden")) {
-      bar.classList.add("hidden");
-      return;
-    }
+    const isMainVisible = !state.closed && $("unlock-view").classList.contains("hidden") && $("closed-view").classList.contains("hidden");
     $("bar-count").textContent = "已选 " + n + " 条会话";
-    bar.classList.remove("hidden");
+    setLayerVisible(bar, n > 0 && isMainVisible);
+
+    const isNative = state.mode === "native";
+    $("mode-native").classList.toggle("active", isNative);
+    $("mode-native").setAttribute("aria-checked", String(isNative));
+    $("mode-handoff").classList.toggle("active", !isNative);
+    $("mode-handoff").setAttribute("aria-checked", String(!isNative));
+
     renderActionNotices();
   }
 
   function renderActionNotices() {
     const box = $("action-notices");
     clearNode(box);
-    const targetName = $("target-select").value;
+    const targetName = state.target || $("target-select").value;
     const t = state.toolsByName[targetName];
-    const mode = effectiveMode();
-    let hasAny = false;
+    const label = toolLabel(targetName);
 
-    if (t && mode === "native" && t.blocks_when_running && t.running) {
-      hasAny = true;
-      box.appendChild(el("div", {
-        class: "notice-warn",
-        text: "提示：" + targetName + " 当前正在运行，原生写入将被安全拦截（退出码 5）；请先关闭该应用或改用 handoff 模式。",
+    if (state.mode === "handoff") {
+      box.appendChild(el("span", {
+        text: "将在 ~/.asb/handoffs/ 生成交接 Markdown，不会直接出现在目标应用侧边栏；在 " + label + " 新建会话并粘贴提示词即可接续。",
+      }));
+      return;
+    }
+
+    if (t && t.blocks_when_running && t.running) {
+      box.appendChild(el("span", {
+        class: "dock-notice-heat",
+        text: label + " 当前正在运行 · 直接写入前请先退出应用，或切换为「生成交接文档」",
+      }));
+    } else {
+      box.appendChild(el("span", {
+        text: "直接写入 " + label + " 的原生会话存储，打开目标应用即可在列表中继续对话。",
       }));
     }
-    if (t && mode === "native" && !t.native_verified) {
-      hasAny = true;
+
+    if (t && !t.native_verified) {
       const expChk = el("input", {
         type: "checkbox",
         checked: state.experimentalChecked,
         onchange: (ev) => { state.experimentalChecked = ev.target.checked; },
       });
-      box.appendChild(el("label", { class: "notice-warn checkbox-inline" },
+      box.appendChild(el("label", { class: "dock-exp-label" },
         expChk,
-        el("span", { text: "允许对未验证版本执行实验性原生写入（--experimental）" })
+        el("span", { text: "允许对未验证版本执行实验性原生写入 (--experimental)" })
       ));
     }
-    if (hasAny) box.classList.remove("hidden");
-    else box.classList.add("hidden");
   }
 
   async function openDrawer(s) {
+    if (state.closed) return;
+    const seq = ++state.drawerReqSeq;
+    if (state.drawerAbort) {
+      state.drawerAbort.abort();
+    }
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    state.drawerAbort = controller;
     state.drawerItem = s;
-    const badge = $("drawer-tool");
-    badge.className = "tool-badge tool-" + s.tool;
-    badge.textContent = s.tool;
-    $("drawer-title").textContent = s.title || "(无标题)";
+
+    $("drawer-tool").textContent = toolLabel(s.tool);
+    $("drawer-title").textContent = s.title || "(无标题会话)";
     const body = $("drawer-body");
     clearNode(body);
-    body.appendChild(el("p", { class: "mono-muted", text: "正在加载结构统计..." }));
+    body.appendChild(el("p", { class: "loading-note", text: "正在加载结构统计…" }));
     updateDrawerSelectBtn();
-    $("drawer-backdrop").classList.remove("hidden");
-    $("inspect-drawer").classList.remove("hidden");
+    openOverlay("drawer");
 
     try {
       const resp = await apiFetch("/api/inspect", {
         method: "POST",
         body: { tool: s.tool, id: s.id },
+        signal: controller ? controller.signal : undefined,
       });
       const data = await resp.json();
+      if (state.closed || seq !== state.drawerReqSeq) return;
       if (!resp.ok) throw new Error(data.error || "读取详情失败");
       if (!state.drawerItem || selKey(state.drawerItem.tool, state.drawerItem.id) !== selKey(s.tool, s.id)) return;
       renderDrawerStats(data);
     } catch (e) {
-      if (e && e.message === "forbidden") return;
+      if (state.closed || seq !== state.drawerReqSeq || !e || e.message === "forbidden" || e.name === "AbortError") return;
       clearNode(body);
       body.appendChild(el("p", { class: "error-text", text: "详情加载失败：" + e.message }));
     }
@@ -510,33 +692,34 @@
     const src = st.source || {};
     const metaPairs = [
       ["会话引用", (src.tool || "") + ":" + (src.id || "")],
-      ["标题", st.title || "(无标题)"],
+      ["标题", st.title || "(无标题会话)"],
       ["工作目录", st.cwd || "—"],
       ["模型", st.model || "—"],
       ["创建时间", formatTime(st.created_at) || "—"],
       ["更新时间", formatTime(st.updated_at) || "—"],
       ["文件路径", src.path || "—"],
     ];
-    const dl = el("div", { class: "meta-list" });
+    const panel = el("div", { class: "meta-panel" });
     for (const pair of metaPairs) {
-      dl.appendChild(el("div", { class: "meta-key", text: pair[0] }));
-      dl.appendChild(el("div", { class: "meta-val mono-muted", text: pair[1] }));
+      panel.appendChild(el("div", { class: "meta-row" },
+        el("span", { class: "meta-k", text: pair[0] }),
+        el("span", { class: "meta-v mono num", text: pair[1] })
+      ));
     }
-    body.appendChild(dl);
-
-    body.appendChild(renderStatSection("事件统计（不含正文）", st.counts || {}));
+    body.appendChild(panel);
+    body.appendChild(renderStatSection("事件统计（不含对话正文）", st.counts || {}));
     body.appendChild(renderStatSection("转换与省略统计（Losses）", st.losses || {}, "无损耗"));
   }
 
   function renderStatSection(heading, obj, emptyLabel) {
-    const sec = el("div", { class: "stat-section" }, el("h3", { text: heading }));
+    const sec = el("div", {}, el("div", { class: "stat-heading", text: heading }));
     const grid = el("div", { class: "stat-grid" });
     const keys = Object.keys(obj).sort();
     if (!keys.length) {
       grid.appendChild(el("span", { class: "stat-chip", text: emptyLabel || "0" }));
     } else {
       for (const k of keys) {
-        grid.appendChild(el("span", { class: "stat-chip", text: k + "=" + obj[k] }));
+        grid.appendChild(el("span", { class: "stat-chip num", text: k + "=" + obj[k] }));
       }
     }
     sec.appendChild(grid);
@@ -548,12 +731,6 @@
     const btn = $("btn-drawer-toggle-sel");
     const hit = state.selected.has(selKey(state.drawerItem.tool, state.drawerItem.id));
     btn.textContent = hit ? "取消勾选" : "勾选此会话";
-  }
-
-  function closeDrawer() {
-    state.drawerItem = null;
-    $("drawer-backdrop").classList.add("hidden");
-    $("inspect-drawer").classList.add("hidden");
   }
 
   async function exportDrawerMarkdown() {
@@ -583,22 +760,22 @@
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       showToast("已导出 " + fname);
     } catch (e) {
-      if (e && e.message !== "forbidden") showToast("导出失败: " + e.message);
+      if (e && e.message !== "forbidden") showToast("导出失败：" + e.message);
     } finally {
       btn.disabled = false;
     }
   }
 
   async function runMigrate(dryRun) {
-    if (state.migrating || state.selected.size === 0) return;
+    if (state.closed || state.migrating || state.selected.size === 0) return;
     const items = [];
     for (const v of state.selected.values()) {
       items.push({ tool: v.tool, id: v.id });
     }
     const payload = {
       items: items,
-      to: $("target-select").value,
-      mode: $("mode-select").value,
+      to: state.target || $("target-select").value,
+      mode: state.mode,
       experimental: Boolean(state.experimentalChecked),
       cwd: $("opt-cwd").value.trim(),
       dry_run: Boolean(dryRun),
@@ -609,11 +786,13 @@
     state.migrating = true;
     $("btn-dryrun").disabled = true;
     $("btn-migrate").disabled = true;
-    $("btn-migrate").textContent = dryRun ? "演练中..." : "迁移中...";
+    $("btn-shutdown").disabled = true;
+    setBtnContent($("btn-migrate"), dryRun ? "演练中…" : "迁移中…", "", false);
 
     try {
       const resp = await apiFetch("/api/migrate", { method: "POST", body: payload });
       const data = await resp.json();
+      if (state.closed) return;
       if (!resp.ok) throw new Error(data.error || "请求失败");
       const results = data.results || [];
       if (!dryRun) {
@@ -625,19 +804,22 @@
           }
         }
         state.lastRunHadSuccess = okCnt > 0;
-        renderTable();
+        renderList();
         renderActionBar();
       } else {
         state.lastRunHadSuccess = false;
       }
       openResultModal(dryRun, results);
     } catch (e) {
-      if (e && e.message !== "forbidden") showToast("执行失败: " + e.message);
+      if (!state.closed && e && e.message !== "forbidden") showToast("执行失败：" + e.message);
     } finally {
       state.migrating = false;
       $("btn-dryrun").disabled = false;
       $("btn-migrate").disabled = false;
-      $("btn-migrate").textContent = "开始迁移";
+      if (!state.closed && $("unlock-view").classList.contains("hidden")) {
+        $("btn-shutdown").disabled = false;
+      }
+      setBtnContent($("btn-migrate"), "开始迁移", "arrow", true);
     }
   }
 
@@ -660,9 +842,7 @@
     }
     if (!copied) {
       try {
-        const ta = el("textarea", { text: txt });
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
+        const ta = el("textarea", { class: "sr-copy-ta", text: txt });
         document.body.appendChild(ta);
         ta.select();
         copied = Boolean(document.execCommand("copy"));
@@ -684,87 +864,99 @@
   }
 
   function openResultModal(dryRun, results) {
+    if (state.closed) return;
     let okCount = 0;
     let errCount = 0;
     for (const r of results) {
       if (r.ok) okCount++; else errCount++;
     }
-    $("modal-title").textContent = dryRun ? "演练预览结果（未写入任何文件）" : "迁移结果";
+    $("modal-title").textContent = dryRun ? "演练预览结果（未写入磁盘）" : "迁移结果";
     const summary = $("modal-summary");
     clearNode(summary);
-    summary.appendChild(el("span", { class: "pill-ok", text: "成功 " + okCount }));
-    if (errCount > 0) summary.appendChild(el("span", { class: "pill-err", text: "失败 " + errCount }));
+    summary.appendChild(el("span", { class: "status-ok", text: "成功 " + okCount }));
+    if (errCount > 0) summary.appendChild(el("span", { class: "status-err", text: "失败 " + errCount }));
 
     const body = $("modal-body");
     clearNode(body);
+    const list = el("div", { class: "result-list" });
+
     for (const item of results) {
       const src = item.source || {};
-      const card = el("div", { class: "result-card " + (item.ok ? "result-card-ok" : "result-card-err") });
+      const row = el("div", { class: "result-item" });
+
       if (item.ok && item.result) {
         const r = item.result;
-        card.appendChild(el("div", { class: "result-head" },
+        const modeLabel = r.mode === "handoff" ? "交接文档" : "原生列表";
+        row.appendChild(el("div", { class: "result-top" },
           el("div", { class: "result-route" },
-            el("span", { class: "tool-badge tool-" + src.tool, text: src.tool }),
+            el("span", { class: "tool-chip", text: toolLabel(src.tool) }),
             el("span", { text: src.title || shortID(src.id) }),
-            el("span", { text: "→" }),
-            el("span", { class: "tool-badge tool-" + r.target, text: r.target }),
-            el("span", { class: "version-pill", text: r.mode })
+            el("span", { class: "result-arrow", text: "→" }),
+            el("span", { class: "tool-chip", text: toolLabel(r.target) }),
+            el("span", { class: "quiet-pill", text: modeLabel })
           ),
-          el("span", { class: "pill-ok", text: dryRun ? "演练通过" : "已写入" })
+          el("span", { class: "status-ok", text: dryRun ? "演练通过" : "已写入" })
         ));
+
         if (r.fallback_reason) {
-          card.appendChild(el("div", { class: "notice-warn", text: "已降级为 handoff：" + r.fallback_reason }));
+          row.appendChild(el("div", { class: "dock-notice-heat", text: "已降级为交接文档：" + r.fallback_reason }));
         }
+
         const metaLines = [];
         if (r.id) metaLines.push("新会话 ID: " + r.id);
         if (r.path) metaLines.push("输出文件: " + r.path);
-        metaLines.push("事件数: " + r.events + " | 损耗: " + formatLosses(r.losses));
-        card.appendChild(el("div", { class: "result-meta mono-muted", text: metaLines.join(" | ") }));
+        metaLines.push("事件数: " + r.events + " · 损耗: " + formatLosses(r.losses));
+        row.appendChild(el("div", { class: "result-meta mono num", text: metaLines.join(" · ") }));
+
+        if (!dryRun && r.mode === "handoff") {
+          row.appendChild(el("div", {
+            class: "result-tip",
+            text: "提示：交接文档不会直接出现在目标侧边栏，请在 " + toolLabel(r.target) + " 新建会话并发送下方命令即可接续。",
+          }));
+        } else if (!dryRun && r.mode === "native" && r.target === "agy-desktop") {
+          row.appendChild(el("div", {
+            class: "result-tip",
+            text: "提示：已写入原生存储，重新打开 Antigravity Desktop 即可在对应工作区列表中看到该会话。",
+          }));
+        }
+
         if (r.resume_hint) {
           const copyBtn = el("button", {
             type: "button",
-            class: "btn btn-secondary btn-sm",
+            class: "cmd-copy",
             text: "复制继续命令",
             onclick: (ev) => copyText(r.resume_hint, ev.currentTarget),
           });
-          card.appendChild(el("div", { class: "cmd-box" },
+          row.appendChild(el("div", { class: "cmd-bar" },
             el("code", { class: "cmd-text", text: r.resume_hint }),
             copyBtn
           ));
         }
       } else {
-        card.appendChild(el("div", { class: "result-head" },
+        row.appendChild(el("div", { class: "result-top" },
           el("div", { class: "result-route" },
-            el("span", { class: "tool-badge tool-" + src.tool, text: src.tool }),
+            el("span", { class: "tool-chip", text: toolLabel(src.tool) }),
             el("span", { text: src.title || shortID(src.id) })
           ),
-          el("span", { class: "pill-err", text: "失败 (" + (item.error_code || "error") + ")" })
+          el("span", { class: "status-err", text: "失败 (" + (item.error_code || "error") + ")" })
         ));
-        card.appendChild(el("p", { class: "error-text", text: item.error || "未知错误" }));
+        row.appendChild(el("p", { class: "error-text", text: item.error || "未知错误" }));
       }
-      body.appendChild(card);
+      list.appendChild(row);
     }
 
-    $("modal-backdrop").classList.remove("hidden");
-    $("result-modal").classList.remove("hidden");
+    body.appendChild(list);
+    openOverlay("result");
   }
 
-  function closeModal(shouldRefresh) {
-    $("modal-backdrop").classList.add("hidden");
-    $("result-modal").classList.add("hidden");
-    if (shouldRefresh && state.lastRunHadSuccess) {
-      state.lastRunHadSuccess = false;
-      refreshAll();
-    }
-  }
-
-  async function shutdownServer() {
-    if (!window.confirm("确定关闭本地 asb Web 服务吗？")) return;
+  async function executeShutdown() {
+    if (state.activeOverlay !== "confirm" || state.closed) return;
+    closeOverlays(false);
     try {
       const resp = await apiFetch("/api/shutdown", { method: "POST" });
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
-        showToast("关闭服务失败: " + (errData.error || resp.status));
+        showToast("关闭服务失败：" + (errData.error || resp.status));
         return;
       }
     } catch (e) {
@@ -774,63 +966,88 @@
     showClosed();
   }
 
+  function submitUnlock() {
+    const tok = $("unlock-input").value.trim();
+    if (!tok) {
+      showUnlock("请粘贴有效的 Token。");
+      return;
+    }
+    state.token = tok;
+    sessionStorage.setItem(TOKEN_KEY, tok);
+    refreshAll();
+  }
+
   function bindEvents() {
+    window.addEventListener("scroll", () => {
+      $("nav").classList.toggle("scrolled", window.scrollY > 8);
+    }, { passive: true });
+
     $("btn-refresh").addEventListener("click", () => refreshAll());
-    $("btn-shutdown").addEventListener("click", () => shutdownServer());
+    $("btn-shutdown").addEventListener("click", () => openOverlay("confirm"));
+    $("btn-confirm-cancel").addEventListener("click", () => closeOverlays(false));
+    $("btn-confirm-stop").addEventListener("click", () => executeShutdown());
+
     $("cwd-select").addEventListener("change", (ev) => {
       state.filterCwd = ev.target.value;
       loadSessionsSafe();
     });
-    let searchTimer = null;
+
     $("search-input").addEventListener("input", (ev) => {
       state.filterQ = ev.target.value;
-      if (searchTimer) clearTimeout(searchTimer);
-      searchTimer = setTimeout(() => loadSessionsSafe(), 220);
+      if (state.searchTimer) clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => {
+        state.searchTimer = null;
+        loadSessionsSafe();
+      }, 220);
     });
-    $("chk-empty").addEventListener("change", (ev) => {
-      state.includeEmpty = ev.target.checked;
+
+    $("tg-empty").addEventListener("click", (ev) => {
+      state.includeEmpty = !state.includeEmpty;
+      ev.currentTarget.setAttribute("aria-checked", String(state.includeEmpty));
       loadSessionsSafe();
     });
-    $("chk-all").addEventListener("change", (ev) => toggleSelectAllVisible(ev.target.checked));
+
+    $("chk-all-btn").addEventListener("click", () => toggleSelectAllVisible());
     $("btn-clear-sel").addEventListener("click", () => clearSelection());
     $("btn-clear-sel-top").addEventListener("click", () => clearSelection());
-    $("target-select").addEventListener("change", () => {
+
+    $("target-select").addEventListener("change", (ev) => {
+      state.target = ev.target.value;
+      const t = state.toolsByName[state.target];
+      state.mode = (t && t.default_mode) || "native";
       state.experimentalChecked = false;
-      renderActionNotices();
+      renderActionBar();
     });
-    $("mode-select").addEventListener("change", () => {
-      state.experimentalChecked = false;
-      renderActionNotices();
-    });
+
+    $("mode-native").addEventListener("click", () => setMode("native"));
+    $("mode-handoff").addEventListener("click", () => setMode("handoff"));
     $("btn-advanced").addEventListener("click", () => $("advanced-panel").classList.toggle("hidden"));
+
     $("btn-dryrun").addEventListener("click", () => runMigrate(true));
     $("btn-migrate").addEventListener("click", () => runMigrate(false));
-    $("btn-close-drawer").addEventListener("click", () => closeDrawer());
-    $("drawer-backdrop").addEventListener("click", () => closeDrawer());
+
+    $("btn-close-drawer").addEventListener("click", () => closeOverlays(false));
+    $("btn-close-modal").addEventListener("click", () => closeOverlays(true));
+    $("overlay-scrim").addEventListener("click", () => closeOverlays(true));
+
     $("btn-drawer-toggle-sel").addEventListener("click", () => {
       if (state.drawerItem) toggleSelect(state.drawerItem);
     });
     $("btn-drawer-export").addEventListener("click", () => exportDrawerMarkdown());
-    $("btn-close-modal").addEventListener("click", () => closeModal(true));
-    $("modal-backdrop").addEventListener("click", () => closeModal(true));
-    $("btn-unlock").addEventListener("click", () => {
-      const tok = $("unlock-input").value.trim();
-      if (!tok) {
-        showUnlock("请粘贴有效的 Token。");
-        return;
-      }
-      state.token = tok;
-      sessionStorage.setItem(TOKEN_KEY, tok);
-      refreshAll();
+
+    $("btn-unlock").addEventListener("click", () => submitUnlock());
+    $("unlock-input").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") submitUnlock();
     });
+
     document.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        if (!$("result-modal").classList.contains("hidden")) closeModal(true);
-        else if (!$("inspect-drawer").classList.contains("hidden")) closeDrawer();
+      if (ev.key === "Escape" && state.activeOverlay) {
+        closeOverlays(true);
       }
     });
   }
 
+  initStaticIcons();
   initToken();
   bindEvents();
   if (!state.token) {

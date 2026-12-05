@@ -3,153 +3,214 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>asb — 会话迁移工作台</title>
+  <title>asb · 会话迁移工作台</title>
   <link rel="stylesheet" href="/assets/app.css">
 </head>
 <body>
+  <!-- Inline SVG Templates (Lucide 24-grid, stroke 1.75, HTML5 native SVG without external xmlns URL) -->
+  <template id="ic-refresh">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+  </template>
+  <template id="ic-power">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/></svg>
+  </template>
+  <template id="ic-search">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+  </template>
+  <template id="ic-chevron">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+  </template>
+  <template id="ic-check">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 13l4 4L19 7"/></svg>
+  </template>
+  <template id="ic-minus">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 12h12"/></svg>
+  </template>
+  <template id="ic-x">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+  </template>
+  <template id="ic-arrow">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+  </template>
+  <template id="ic-sliders">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M4 17h16"/><circle cx="9" cy="7" r="2" fill="currentColor"/><circle cx="15" cy="17" r="2" fill="currentColor"/></svg>
+  </template>
+  <template id="ic-lock">
+    <svg class="ic ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.5"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+  </template>
+  <template id="ic-check-circle">
+    <svg class="ic ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>
+  </template>
+  <template id="ic-download">
+    <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 19h16"/></svg>
+  </template>
+
   <div id="app" data-version="{{.Version}}">
-    <header class="topbar">
-      <div class="topbar-left">
-        <span class="brand-mark">asb</span>
-        <span class="brand-title">会话迁移工作台</span>
-        <span class="version-pill">{{.Version}}</span>
-      </div>
-      <div id="doctor-strip" class="doctor-strip" aria-label="端点状态"></div>
-      <div class="topbar-actions">
-        <button id="btn-refresh" type="button" class="btn btn-secondary btn-sm">刷新</button>
-        <button id="btn-shutdown" type="button" class="btn btn-danger-ghost btn-sm">关闭服务</button>
+    <!-- Sticky Liquid Glass Top Nav -->
+    <header id="nav" class="nav">
+      <div class="wrap nav-in">
+        <div class="brand">
+          <span class="brand-mark">asb</span>
+          <span class="brand-name">Session Bridge</span>
+          <span class="version-tag num">{{.Version}}</span>
+        </div>
+        <div class="nav-actions">
+          <button id="btn-refresh" type="button" class="btn btn-nav"></button>
+          <button id="btn-shutdown" type="button" class="btn btn-nav-quiet"></button>
+        </div>
       </div>
     </header>
 
-    <main id="main-view" class="main-shell">
-      <div id="warnings-bar" class="warnings-bar hidden" role="status"></div>
-
-      <section class="toolbar card">
-        <div id="tool-tabs" class="tool-tabs" role="tablist" aria-label="来源筛选"></div>
-        <div class="filter-controls">
-          <select id="cwd-select" class="input select-cwd" aria-label="工作目录筛选">
-            <option value="">全部目录</option>
-          </select>
-          <div class="search-wrap">
-            <input id="search-input" type="search" class="input search-input" placeholder="搜索标题、目录或 ID..." autocomplete="off">
-          </div>
-          <label class="checkbox-inline">
-            <input id="chk-empty" type="checkbox">
-            <span>显示空会话</span>
-          </label>
-          <div id="selection-badge" class="selection-badge hidden">
-            <span id="selection-count">已选 0 条</span>
-            <button id="btn-clear-sel-top" type="button" class="link-btn">清空</button>
-          </div>
+    <!-- Main Workbench -->
+    <main id="main-view" class="wrap main-shell">
+      <section class="hero">
+        <div>
+          <div class="eyebrow"><span class="live-dot"></span>Local Bridge · 127.0.0.1</div>
+          <h1 class="hero-title">会话迁移</h1>
+          <p class="hero-sub">在 Claude Code、Codex、Pi 与 Antigravity 之间安全预览、勾选与迁移本地历史会话。</p>
         </div>
+        <div id="hero-meta" class="hero-meta num">正在检测本地端点…</div>
       </section>
 
-      <section class="table-card card">
-        <div class="table-scroll">
-          <table class="session-table">
-            <thead>
-              <tr>
-                <th class="col-check"><input id="chk-all" type="checkbox" aria-label="全选当前列表"></th>
-                <th class="col-tool">端点</th>
-                <th class="col-title">标题</th>
-                <th class="col-cwd">工作目录</th>
-                <th class="col-time">更新时间</th>
-                <th class="col-id">ID</th>
-                <th class="col-act">操作</th>
-              </tr>
-            </thead>
-            <tbody id="session-tbody"></tbody>
-          </table>
+      <div id="warnings-bar" class="warnings-bar hidden" role="status"></div>
+
+      <!-- Unified 6-cell Endpoint Status + Source Filter Panel -->
+      <section class="section-block" aria-label="端点概览与筛选">
+        <div id="endpoint-panel" class="endpoint-panel" role="tablist" aria-label="来源端点筛选"></div>
+      </section>
+
+      <!-- Capsule Filter Bar -->
+      <section class="filter-bar" aria-label="会话筛选">
+        <div class="search-box">
+          <span id="search-icon-slot" class="search-icon-slot"></span>
+          <input id="search-input" type="search" class="pill-input" placeholder="搜索会话标题、工作目录或 ID…" autocomplete="off">
         </div>
+        <select id="cwd-select" class="pill-select" aria-label="工作目录筛选">
+          <option value="">全部目录</option>
+        </select>
+        <label class="toggle-wrap">
+          <button id="tg-empty" type="button" class="tg" role="switch" aria-checked="false" aria-label="显示空会话"></button>
+          <span>显示空会话</span>
+        </label>
+      </section>
+
+      <!-- Unified White Session List Panel -->
+      <section class="list-panel" aria-label="会话列表">
+        <div class="list-head">
+          <div class="list-head-left">
+            <button id="chk-all-btn" type="button" class="chk-hit" role="checkbox" aria-checked="false" aria-label="全选当前列表">
+              <span id="chk-all-box" class="chk-box"></span>
+            </button>
+            <span id="list-meta" class="list-meta num">加载中…</span>
+            <span id="selection-badge" class="sel-pill num hidden">
+              <span id="selection-count">已选 0 条</span>
+            </span>
+          </div>
+          <button id="btn-clear-sel-top" type="button" class="link-btn hidden">清空勾选</button>
+        </div>
+        <div id="session-list" class="session-list"></div>
         <div id="empty-state" class="empty-state hidden"></div>
       </section>
     </main>
 
+    <!-- Unlock View (Missing or Expired Token) -->
     <section id="unlock-view" class="center-view hidden">
-      <div class="card center-card">
+      <div class="center-panel">
+        <div id="unlock-icon" class="center-icon"></div>
         <h2 class="center-title">需要访问令牌</h2>
         <p class="center-desc">请使用终端打印的完整本地链接打开此页面，或在下方粘贴本次启动的 64 位随机 Token：</p>
-        <input id="unlock-input" type="password" class="input" placeholder="粘贴 64 位十六进制 Token" autocomplete="off">
+        <input id="unlock-input" type="password" class="pill-input pill-input-plain" placeholder="粘贴 64 位十六进制 Token" autocomplete="off">
         <p id="unlock-error" class="error-text hidden"></p>
-        <button id="btn-unlock" type="button" class="btn btn-primary">解锁工作台</button>
+        <button id="btn-unlock" type="button" class="btn btn-primary btn-full">解锁工作台</button>
       </div>
     </section>
 
+    <!-- Closed View (Server Stopped Cleanly) -->
     <section id="closed-view" class="center-view hidden">
-      <div class="card center-card">
+      <div class="center-panel">
+        <div id="closed-icon" class="center-icon center-icon-ok"></div>
         <h2 class="center-title">本地服务已安全关闭</h2>
-        <p class="center-desc">asb 后台进程已退出，你可以直接关闭此浏览器标签页。</p>
+        <p class="center-desc">asb 后台进程已退出，你可以直接关闭此浏览器标签页；需要时随时重新运行 asb 即可。</p>
       </div>
     </section>
 
-    <aside id="action-bar" class="action-bar hidden" aria-label="批量迁移操作栏">
-      <div class="action-bar-inner">
-        <div class="action-summary">
-          <strong id="bar-count">已选 0 条会话</strong>
-          <button id="btn-clear-sel" type="button" class="link-btn">清空勾选</button>
+    <!-- Floating Liquid Glass Migration Dock -->
+    <aside id="action-bar" class="dock" aria-label="批量迁移操作栏" aria-hidden="true" inert>
+      <div class="dock-main">
+        <div class="dock-left">
+          <span id="bar-count" class="dock-count num">已选 0 条会话</span>
+          <button id="btn-clear-sel" type="button" class="link-btn">清空</button>
         </div>
-        <div class="action-controls">
-          <label class="field-inline">
-            <span>迁移至</span>
-            <select id="target-select" class="input"></select>
-          </label>
-          <label class="field-inline">
-            <span>模式</span>
-            <select id="mode-select" class="input">
-              <option value="">默认</option>
-              <option value="native">native（原生）</option>
-              <option value="handoff">handoff（交接文档）</option>
-            </select>
-          </label>
-          <button id="btn-advanced" type="button" class="btn btn-secondary btn-sm">高级选项</button>
+        <div class="dock-center">
+          <span class="dock-label">迁移至</span>
+          <select id="target-select" class="dock-select" aria-label="目标端点"></select>
+          <div class="seg" role="radiogroup" aria-label="迁移模式">
+            <button id="mode-native" type="button" class="seg-btn" role="radio" aria-checked="false">直接写入列表</button>
+            <button id="mode-handoff" type="button" class="seg-btn" role="radio" aria-checked="true">生成交接文档</button>
+          </div>
         </div>
-        <div class="action-buttons">
-          <button id="btn-dryrun" type="button" class="btn btn-secondary">演练预览</button>
-          <button id="btn-migrate" type="button" class="btn btn-primary">开始迁移</button>
+        <div class="dock-right">
+          <button id="btn-advanced" type="button" class="btn btn-quiet btn-dock-adv"></button>
+          <button id="btn-dryrun" type="button" class="btn btn-secondary btn-dock-sec">演练预览</button>
+          <button id="btn-migrate" type="button" class="btn btn-primary btn-dock-pri"></button>
         </div>
       </div>
-      <div id="action-notices" class="action-notices hidden"></div>
-      <div id="advanced-panel" class="advanced-panel hidden">
-        <label class="field-inline">
-          <span>目标目录覆盖 (--cwd)</span>
-          <input id="opt-cwd" type="text" class="input input-wide" placeholder="留空则沿用源会话目录">
+      <div id="action-notices" class="dock-helper"></div>
+      <div id="advanced-panel" class="dock-adv hidden">
+        <label class="adv-field">
+          <span>覆盖工作目录 (--cwd)</span>
+          <input id="opt-cwd" type="text" class="adv-input adv-input-cwd" placeholder="留空则沿用源会话目录">
         </label>
-        <label class="field-inline">
+        <label class="adv-field">
           <span>Handoff 预算 (字符)</span>
-          <input id="opt-budget" type="number" class="input input-num" min="0" step="1000" placeholder="60000">
+          <input id="opt-budget" type="number" class="adv-input adv-input-budget num" min="0" step="1000" placeholder="60000">
         </label>
       </div>
     </aside>
 
-    <div id="drawer-backdrop" class="backdrop hidden"></div>
-    <aside id="inspect-drawer" class="drawer hidden" aria-label="会话详情">
-      <div class="drawer-header">
-        <div class="drawer-heading">
-          <span id="drawer-tool" class="tool-badge"></span>
-          <h2 id="drawer-title" class="drawer-title">会话详情</h2>
+    <!-- Shared Dimming Scrim -->
+    <div id="overlay-scrim" class="scrim" aria-hidden="true"></div>
+
+    <!-- Floating Right Inspect Glass Sheet -->
+    <aside id="inspect-drawer" class="drawer" aria-label="会话详情" aria-hidden="true" inert>
+      <div class="sheet-head">
+        <div class="sheet-heading">
+          <span id="drawer-tool" class="tool-chip"></span>
+          <h2 id="drawer-title" class="sheet-title">会话详情</h2>
         </div>
-        <button id="btn-close-drawer" type="button" class="btn btn-secondary btn-sm">关闭</button>
+        <button id="btn-close-drawer" type="button" class="btn btn-icon" aria-label="关闭详情"></button>
       </div>
-      <div id="drawer-body" class="drawer-body"></div>
-      <div class="drawer-footer">
-        <button id="btn-drawer-toggle-sel" type="button" class="btn btn-secondary">勾选此会话</button>
-        <button id="btn-drawer-export" type="button" class="btn btn-primary">导出 Markdown (.md)</button>
+      <div id="drawer-body" class="sheet-body"></div>
+      <div class="sheet-foot">
+        <button id="btn-drawer-toggle-sel" type="button" class="btn btn-quiet">勾选此会话</button>
+        <button id="btn-drawer-export" type="button" class="btn btn-primary"></button>
       </div>
     </aside>
 
-    <div id="modal-backdrop" class="backdrop hidden"></div>
-    <section id="result-modal" class="modal hidden" role="dialog" aria-modal="true" aria-label="迁移结果">
-      <div class="modal-header">
-        <div>
-          <h2 id="modal-title" class="modal-title">迁移结果</h2>
-          <div id="modal-summary" class="modal-summary"></div>
+    <!-- Centered Glass Migration Result Modal -->
+    <section id="result-modal" class="modal" role="dialog" aria-modal="true" aria-label="迁移结果" aria-hidden="true" inert>
+      <div class="sheet-head">
+        <div class="sheet-heading">
+          <h2 id="modal-title" class="sheet-title sheet-title-flush">迁移结果</h2>
+          <div id="modal-summary" class="modal-summary num"></div>
         </div>
-        <button id="btn-close-modal" type="button" class="btn btn-secondary btn-sm">关闭</button>
+        <button id="btn-close-modal" type="button" class="btn btn-icon" aria-label="关闭弹窗"></button>
       </div>
-      <div id="modal-body" class="modal-body"></div>
+      <div id="modal-body" class="sheet-body"></div>
     </section>
 
-    <div id="toast" class="toast hidden" role="status"></div>
+    <!-- Centered Apple Shutdown Confirm Sheet -->
+    <section id="confirm-modal" class="modal modal-sm" role="dialog" aria-modal="true" aria-label="关闭本地服务" aria-hidden="true" inert>
+      <h3 class="confirm-title">关闭本地服务？</h3>
+      <p class="confirm-desc">退出 asb 本地进程后，当前浏览器页面将断开连接。你可以随时再次双击 asb.exe 重新打开。</p>
+      <div class="confirm-acts">
+        <button id="btn-confirm-stop" type="button" class="btn btn-danger-fill">关闭本地服务</button>
+        <button id="btn-confirm-cancel" type="button" class="btn btn-quiet">保持运行</button>
+      </div>
+    </section>
+
+    <!-- Floating Toast Pill -->
+    <div id="toast" class="toast" role="status"></div>
   </div>
   <script src="/assets/app.js"></script>
 </body>
